@@ -1,19 +1,35 @@
 import { directSearch, discoverJourneys, DiscoverOptions, GraphDiscoveryResult } from "../graph/discover";
+import { DEFAULT_HUBS } from "../graph/hubs";
 import type { Leg } from "../graph/types";
 import type { Place } from "../places/model";
 import type { TransportProvider } from "./types";
 
+const HUB_CODES = new Set(DEFAULT_HUBS.map((h) => h.code.toUpperCase()));
+
 /**
- * The station this place's train searches should actually use. A Place
- * can have several railway stations (Mumbai has BCT/CSMT/LTT/...) — for
- * now the first one resolved is used, same single-station-per-search
- * assumption the pre-refactor code already made (the person picks a
- * specific station from the search box, same as before). Multi-station
- * fan-out per Place is a real future improvement, not implemented here to
- * keep the blast radius on the already-solid train pipeline at zero.
+ * The station this place's train searches should actually use.
+ * Selects the highest-priority station for the place:
+ * 1. Curated major national junction hub (e.g. LKO for Lucknow, NDLS for Delhi, CSMT for Mumbai)
+ * 2. Major passenger terminal/junction (Central, Junction, Terminus, Cantt)
+ * 3. Non-cabin passenger station over railway cabins/yards
  */
 function primaryStationCode(place: Place): string | null {
-  return place.railway?.stations[0]?.code ?? null;
+  const stations = place.railway?.stations;
+  if (!stations || stations.length === 0) return null;
+
+  // 1. If one of the stations is in DEFAULT_HUBS, that is the primary station
+  const hub = stations.find((s) => HUB_CODES.has(s.code.toUpperCase()));
+  if (hub) return hub.code;
+
+  // 2. If one of the stations is a designated Junction, Central, or Terminus
+  const major = stations.find((s) => /\b(Junction|Jn|Central|Terminus|Cantt|Cantonment)\b/i.test(s.name));
+  if (major) return major.code;
+
+  // 3. Fallback to first non-cabin station
+  const nonCabin = stations.find((s) => !/\b(Cabin|Cb|Yard|Siding|Goods)\b/i.test(s.name) && !/\(.*\)/.test(s.name));
+  if (nonCabin) return nonCabin.code;
+
+  return stations[0].code;
 }
 
 /**

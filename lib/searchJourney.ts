@@ -261,8 +261,6 @@ async function buildSearchResponseFromCandidateResult(
     }
   }
 
-  const availableOnly = allAnnotated.filter((j) => j.fullyConfirmed);
-
   // Apply filters FIRST, then rank
   const frontendFilters = {
     sort: sort ?? "best",
@@ -274,13 +272,13 @@ async function buildSearchResponseFromCandidateResult(
     maxDuration: maxDuration ?? null,
     transport: transport ?? "any",
   };
-  const filteredJourneys = applyFilters(availableOnly, frontendFilters);
+  const filteredJourneys = applyFilters(allAnnotated, frontendFilters);
   const ranked = rankJourneys(filteredJourneys);
 
   // Compute counts from filtered results for the narrative
   const directCount = filteredJourneys.filter(j => j.connections === 0).length;
   const viaHubCount = filteredJourneys.filter(j => j.connections === 1).length;
-  const structuralCount = availableOnly.length; // Structurally feasible before availability check
+  const structuralCount = allAnnotated.length; // Structurally feasible before availability check
   const availableCount = filteredJourneys.length; // After filtering and ranking
   const partialCount = annotatedPartial.length;
   const viaTwoHubCount = filteredJourneys.filter(j => j.connections === 2).length;

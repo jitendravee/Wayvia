@@ -113,10 +113,13 @@ async function buildDirectory(): Promise<{ stations: Station[]; byCode: Map<stri
   return cachedDirectory;
 }
 
+const HUB_CODES = new Set(DEFAULT_HUBS.map((h) => h.code.toUpperCase()));
+const EXTRA_CODES = new Set(EXTRA_STATIONS.map((s) => s.code.toUpperCase()));
+
 /**
  * Ranks matches: exact code match first, then code-starts-with, then
- * name-starts-with, then name-contains. Keeps the dropdown feeling
- * "typeahead smart" rather than a plain filter.
+ * name-starts-with, then name-contains. Prioritizes designated railway hubs
+ * and passenger terminals over railway cabins, yards, and sidings.
  */
 export async function searchStations(query: string, limit = 8): Promise<Station[]> {
   const q = query.trim().toUpperCase();
@@ -144,6 +147,23 @@ export async function searchStations(query: string, limit = 8): Promise<Station[
       else if (name.startsWith(q)) score = 60;
       else if (name.includes(q)) score = 40;
       else if (code.includes(q)) score = 20;
+
+      if (score > 0) {
+        // High priority for major national junction hubs
+        if (HUB_CODES.has(code)) score += 35;
+        else if (EXTRA_CODES.has(code)) score += 20;
+
+        // Boost major passenger terminals and junctions
+        if (/\b(Junction|Jn|Central|Terminus|Cantt|Cantonment)\b/i.test(s.name)) {
+          score += 15;
+        }
+
+        // Penalize railway cabins, sidings, goods yards
+        if (/\b(Cabin|Cb|Yard|Siding|Goods)\b/i.test(s.name) || /\(.*\)/.test(s.name)) {
+          score -= 25;
+        }
+      }
+
       return { s, score };
     })
     .filter((x) => x.score > 0);

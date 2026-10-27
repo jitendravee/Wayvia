@@ -29,7 +29,7 @@ export function cityNameFromStationName(name: string): string {
   // the comma is the actual city.
   if (n.includes(",")) n = n.split(",").pop()!.trim();
   n = n.replace(/\(.*?\)/g, "").trim();
-  n = n.replace(/\b(Junction|Jn|Central|Terminus|Cantt|City|Town)\b\.?/gi, "").trim();
+  n = n.replace(/\b(Junction|Jn|Central|Terminus|Cantt|Cantonment|City|Town|Charbagh|Fort|Main|Terminal|Camp|Alambagh)\b\.?/gi, "").trim();
   n = n.replace(/\s{2,}/g, " ").trim();
   return n || name;
 }

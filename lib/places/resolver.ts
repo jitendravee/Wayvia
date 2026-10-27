@@ -23,13 +23,28 @@ export function placeIdFromName(rawName: string): string {
   return normalizePlaceName(rawName).replace(/\s+/g, "-");
 }
 
-const HUB_BY_NORMALIZED_NAME = new Map(DEFAULT_HUBS.map((h) => [normalizePlaceName(h.name), h]));
+const HUB_CODES = new Set(DEFAULT_HUBS.map((h) => h.code.toUpperCase()));
 
-/** Merges a new railway station into an existing (or brand-new) Place, deduping by station code. */
+const HUB_BY_NORMALIZED_NAME: Map<string, (typeof DEFAULT_HUBS)[number]> = (() => {
+  const m = new Map<string, (typeof DEFAULT_HUBS)[number]>();
+  for (const h of DEFAULT_HUBS) {
+    m.set(normalizePlaceName(h.name), h);
+    m.set(h.code.toLowerCase(), h);
+    const city = cityNameFromStationName(h.name).trim().toLowerCase();
+    if (!m.has(city)) {
+      m.set(city, h);
+    }
+  }
+  return m;
+})();
+
+/** Merges a new railway station into an existing (or brand-new) Place, deduping by station code. Puts designated hubs at the front. */
 function withRailway(place: Place, station: RailwayLocation): Place {
   const stations = place.railway?.stations ?? [];
-  if (stations.some((s) => s.code === station.code)) return place;
-  return { ...place, railway: { stations: [...stations, station] } };
+  if (stations.some((s) => s.code.toUpperCase() === station.code.toUpperCase())) return place;
+  const isHub = HUB_CODES.has(station.code.toUpperCase());
+  const updated = isHub ? [station, ...stations] : [...stations, station];
+  return { ...place, railway: { stations: updated } };
 }
 
 /** Merges a new bus location into an existing (or brand-new) Place, deduping by name. */
@@ -150,7 +165,7 @@ export async function resolvePlace(query: string): Promise<Place | null> {
     // 2a) A train station (matched by code or name) is the strongest signal — it
     //     pins down both the railway location AND, via cityNameFromStationName,
     //     the canonical place name.
-    const stationMatches = await searchStations(q, 3);
+    const stationMatches = await searchStations(q, 10);
     const bestStation = stationMatches.find((s) => s.code.toUpperCase() === q.toUpperCase()) ?? stationMatches[0];
     if (bestStation) {
       const cityName = cityNameFromStationName(bestStation.name);
@@ -186,8 +201,9 @@ export async function resolvePlace(query: string): Promise<Place | null> {
     //     normalized name (place-level), not by any single station code, so
     //     Pune resolves to the same seed entry whether you typed "PUNE", "Pune
     //     Junction", or just "Pune".
-    const hubSeed = HUB_BY_NORMALIZED_NAME.get(place.normalizedName);
+    const hubSeed = HUB_BY_NORMALIZED_NAME.get(place.normalizedName) ?? HUB_BY_NORMALIZED_NAME.get(q.toLowerCase());
     if (hubSeed) {
+      place = withRailway(place, { code: hubSeed.code, name: hubSeed.name });
       place = { ...place, latitude: hubSeed.lat, longitude: hubSeed.lon, hasCoords: true, isHub: true };
     } else {
       const geo = await geocodePlace(place.name);
