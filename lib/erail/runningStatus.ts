@@ -50,8 +50,16 @@ export interface RunningStatusPosition {
 
 export interface RunningStatusSummary {
   platform: string | null;
-  arrival: { scheduled: string | null; actual: string | null; delayMin: number | null };
-  departure: { scheduled: string | null; actual: string | null; delayMin: number | null };
+  arrival: {
+    scheduled: string | null;
+    actual: string | null;
+    delayMin: number | null;
+  };
+  departure: {
+    scheduled: string | null;
+    actual: string | null;
+    delayMin: number | null;
+  };
   nextStoppingStation: string | null;
   nextStationNonStop: string | null;
   lastUpdated: string | null;
@@ -93,7 +101,10 @@ function isDelayedColor(style: string | undefined): boolean | null {
   return null;
 }
 
-export function parseRunningStatusHtml(html: string, trainNo: string): RunningStatusResult {
+export function parseRunningStatusHtml(
+  html: string,
+  trainNo: string,
+): RunningStatusResult {
   const $ = cheerio.load(html);
 
   const h1 = $("#masterH1, h1.mainpageH1").first().text().trim();
@@ -143,7 +154,8 @@ export function parseRunningStatusHtml(html: string, trainNo: string): RunningSt
       if (cells.length === 2) {
         const [label, value] = texts;
         if (/platform/i.test(label)) summary.platform = value || null;
-        else if (/last update/i.test(label)) summary.lastUpdated = value || null;
+        else if (/last update/i.test(label))
+          summary.lastUpdated = value || null;
         return;
       }
       if (cells.length === 3) {
@@ -194,7 +206,13 @@ export function parseRunningStatusHtml(html: string, trainNo: string): RunningSt
         const innerHtml = $(lastCell).html() || "";
         const parts = innerHtml
           .split(/<br\s*\/?>/i)
-          .map((p) => cheerio.load(`<div>${p}</div>`)("div").text().replace(/\s+/g, " ").trim());
+          .map((p) =>
+            cheerio
+              .load(`<div>${p}</div>`)("div")
+              .text()
+              .replace(/\s+/g, " ")
+              .trim(),
+          );
         const [line1, line2] = parts;
         const m = /Departed from\s+(.+?)\s+at\s+(.+)$/i.exec(line1 || "");
         const distM = /^(.+?)\s+(\d+)\s*km$/i.exec(line2 || "");
@@ -233,10 +251,16 @@ export function parseRunningStatusHtml(html: string, trainNo: string): RunningSt
         isDestination,
         arrival: isOrigin
           ? null
-          : { time: arrText || null, delayed: isDelayedColor($(cells[0]).attr("style")) },
+          : {
+              time: arrText || null,
+              delayed: isDelayedColor($(cells[0]).attr("style")),
+            },
         departure: isDestination
           ? null
-          : { time: depText || null, delayed: isDelayedColor($(cells[5]).attr("style")) },
+          : {
+              time: depText || null,
+              delayed: isDelayedColor($(cells[5]).attr("style")),
+            },
         arrivalDelayMin: parseDelayMin(arrDelayText),
         departureDelayMin: parseDelayMin(depDelayText),
         major: bgCellStyle.includes("96ccff"),
@@ -249,7 +273,9 @@ export function parseRunningStatusHtml(html: string, trainNo: string): RunningSt
   // "departed" entry and first "upcoming" entry bracket the train's live
   // position; that's surfaced via `position` + station.status already.
 
-  const runDateMatch = /(\d{1,2}-\w{3}(?:-\d{4})?)/.exec(summary.lastUpdated || summary.departure.scheduled || "");
+  const runDateMatch = /(\d{1,2}-\w{3}(?:-\d{4})?)/.exec(
+    summary.lastUpdated || summary.departure.scheduled || "",
+  );
 
   const rake = $(".divRakeMobile")
     .children("div")
@@ -273,7 +299,10 @@ function ua() {
   return new UserAgent().toString();
 }
 
-export async function fetchRunningStatus(trainNo: string, date?: string): Promise<RunningStatusResult> {
+export async function fetchRunningStatus(
+  trainNo: string,
+  date?: string,
+): Promise<RunningStatusResult> {
   // `date` (when given) is appended as a query param on a best-effort basis —
   // this could not be verified against a live response from this sandbox.
   const url = date
@@ -281,6 +310,7 @@ export async function fetchRunningStatus(trainNo: string, date?: string): Promis
     : `https://erail.in/train-running-status/${encodeURIComponent(trainNo)}`;
 
   const res = await fetch(url, {
+    signal: AbortSignal.timeout(8000),
     headers: {
       "User-Agent": ua(),
       Accept: "text/html,application/xhtml+xml",

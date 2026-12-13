@@ -2,7 +2,12 @@ import type { Mode } from "../graph/types";
 import type { TransportProvider } from "./types";
 import { trainProvider } from "./train";
 import { busProvider } from "./bus";
-import { flightProvider } from "./flight";
+const flightProvider: TransportProvider = {
+  mode: "flight",
+  async searchConnections() {
+    return [];
+  },
+};
 
 /**
  * `providerRegistry.getProviders(modes)` from the architecture doc — the
@@ -20,7 +25,7 @@ const REGISTRY: Record<Mode, TransportProvider> = {
   flight: flightProvider,
 };
 
-export const ALL_MODES: Mode[] = ["train", "bus", "flight"];
+export const ALL_MODES: Mode[] = ["train", "bus"];
 
 export function getProvider(mode: Mode): TransportProvider {
   return REGISTRY[mode];

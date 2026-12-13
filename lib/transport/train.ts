@@ -1,4 +1,9 @@
-import { directSearch, discoverJourneys, DiscoverOptions, GraphDiscoveryResult } from "../graph/discover";
+import {
+  directSearch,
+  discoverJourneys,
+  DiscoverOptions,
+  GraphDiscoveryResult,
+} from "../graph/discover";
 import { DEFAULT_HUBS } from "../graph/hubs";
 import type { Leg } from "../graph/types";
 import type { Place } from "../places/model";
@@ -22,11 +27,17 @@ function primaryStationCode(place: Place): string | null {
   if (hub) return hub.code;
 
   // 2. If one of the stations is a designated Junction, Central, or Terminus
-  const major = stations.find((s) => /\b(Junction|Jn|Central|Terminus|Cantt|Cantonment)\b/i.test(s.name));
+  const major = stations.find((s) =>
+    /\b(Junction|Jn|Central|Terminus|Cantt|Cantonment)\b/i.test(s.name),
+  );
   if (major) return major.code;
 
   // 3. Fallback to first non-cabin station
-  const nonCabin = stations.find((s) => !/\b(Cabin|Cb|Yard|Siding|Goods)\b/i.test(s.name) && !/\(.*\)/.test(s.name));
+  const nonCabin = stations.find(
+    (s) =>
+      !/\b(Cabin|Cb|Yard|Siding|Goods)\b/i.test(s.name) &&
+      !/\(.*\)/.test(s.name),
+  );
   if (nonCabin) return nonCabin.code;
 
   return stations[0].code;
@@ -46,7 +57,15 @@ export const trainProvider: TransportProvider = {
     const toCode = primaryStationCode(to);
     if (!fromCode || !toCode) return [];
     const candidates = await directSearch(fromCode, toCode, { date, ...opts });
-    return candidates.map((c) => ({ ...c.legs[0], mode: "train" as const, source: c.legs[0].source ?? ("live" as const) }));
+    return candidates
+      .filter(
+        (c) => c.legs.length === 1 && c.extensionType !== "origin_extension",
+      )
+      .map((c) => ({
+        ...c.legs[0],
+        mode: "train" as const,
+        source: c.legs[0].source ?? ("live" as const),
+      }));
   },
 };
 
@@ -62,7 +81,11 @@ export const trainProvider: TransportProvider = {
  * for train-train chains, and leaves genuinely cross-mode chains to the
  * generic engine.
  */
-export async function trainMultiHopSearch(from: Place, to: Place, opts: DiscoverOptions): Promise<GraphDiscoveryResult | null> {
+export async function trainMultiHopSearch(
+  from: Place,
+  to: Place,
+  opts: DiscoverOptions,
+): Promise<GraphDiscoveryResult | null> {
   const fromCode = primaryStationCode(from);
   const toCode = primaryStationCode(to);
   if (!fromCode || !toCode) return null;
@@ -77,7 +100,11 @@ export async function trainMultiHopSearch(from: Place, to: Place, opts: Discover
   // northwest of Delhi and scoring hubs accordingly.
   return discoverJourneys(fromCode, toCode, {
     ...opts,
-    originCoords: from.hasCoords ? { lat: from.latitude, lon: from.longitude } : opts.originCoords,
-    destCoords: to.hasCoords ? { lat: to.latitude, lon: to.longitude } : opts.destCoords,
+    originCoords: from.hasCoords
+      ? { lat: from.latitude, lon: from.longitude }
+      : opts.originCoords,
+    destCoords: to.hasCoords
+      ? { lat: to.latitude, lon: to.longitude }
+      : opts.destCoords,
   });
 }

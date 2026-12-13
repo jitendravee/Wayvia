@@ -1,0 +1,23 @@
+services:
+  postgres:
+    build:
+      context: .
+      dockerfile: infrastructure/postgres.Dockerfile
+    environment:
+      POSTGRES_USER: wayvaya
+      POSTGRES_PASSWORD: ${WAYVAYA_DB_PASSWORD:-wayvaya-local}
+      POSTGRES_DB: wayvaya
+    ports: ["127.0.0.1:55436:5432"]
+    volumes: ["wayvaya-postgres:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U wayvaya"]
+      interval: 5s
+      retries: 10
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    ports: ["127.0.0.1:56379:6379"]
+    volumes: ["wayvaya-redis:/data"]
+volumes:
+  wayvaya-postgres:
+  wayvaya-redis:

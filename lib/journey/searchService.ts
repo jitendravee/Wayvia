@@ -1,5 +1,10 @@
 import { getOrCreatePlace } from "../places/repository";
-import { getHubCandidates, DiscoverOptions, GraphDiscoveryResult, PartialCoverage } from "../graph/discover";
+import {
+  getHubCandidates,
+  DiscoverOptions,
+  GraphDiscoveryResult,
+  PartialCoverage,
+} from "../graph/discover";
 import { ScoredHub } from "../graph/hubs";
 import { ALL_MODES } from "../transport/registry";
 import { multimodalGraphSearch } from "./graphSearch";
@@ -8,6 +13,11 @@ import { tagLegs } from "../graph/discoverMultimodal";
 import type { SearchFilters } from "./filters";
 import { DEFAULT_TRANSFER_BUFFER_MIN } from "./filters";
 import type { JourneyCandidate, Mode } from "../graph/types";
+import type { DoorPreferences } from "../door-to-door/types";
+import { directSearch } from "../graph/discover";
+import { getStationCoord, METRO_CLUSTERS } from "../geo";
+import { distance } from "../door-to-door/gtfs";
+import { runsOnBoardingDate } from "./service-date";
 
 export interface MultimodalDiscoveryResult extends GraphDiscoveryResult {
   modesAvailable: Mode[];
@@ -34,13 +44,19 @@ export interface MultimodalDiscoveryResult extends GraphDiscoveryResult {
 export async function searchJourneyPlaceFirst(
   fromQuery: string,
   toQuery: string,
-  opts: DiscoverOptions & { modes?: Mode[] }
+  opts: DiscoverOptions & { modes?: Mode[]; door?: DoorPreferences },
 ): Promise<MultimodalDiscoveryResult> {
-  const requestedModes = opts.modes ?? ALL_MODES;
+  const requestedModes = (opts.modes ?? ALL_MODES).filter(
+    (m) =>
+      m !== "flight" &&
+      (m !== "bus" || process.env.IXIGO_CONTRACT_VERIFIED === "1"),
+  );
   const hasTrain = requestedModes.includes("train");
-  const nonTrainModes = requestedModes.filter(mode => mode !== "train");
 
-  const [origin, destination] = await Promise.all([getOrCreatePlace(fromQuery), getOrCreatePlace(toQuery)]);
+  const [origin, destination] = await Promise.all([
+    getOrCreatePlace(fromQuery),
+    getOrCreatePlace(toQuery),
+  ]);
 
   const modeCounts: Partial<Record<Mode, number>> = {};
   const bump = (mode: Mode, by: number) => {
@@ -52,8 +68,13 @@ export async function searchJourneyPlaceFirst(
   const viaHub: JourneyCandidate[] = [];
   const viaTwoHub: JourneyCandidate[] = [];
   const viaThreeHub: JourneyCandidate[] = [];
-  let hubsExplored: { code: string; name: string; relevance: number; source: string }[] = [];
-  let partial: PartialCoverage[] = [];
+  let hubsExplored: {
+    code: string;
+    name: string;
+    relevance: number;
+    source: string;
+  }[] = [];
+  const partial: PartialCoverage[] = [];
 
   if (origin && destination) {
     // --- Kick off train's own multi-hop engine AND the generic bounded
@@ -95,8 +116,12 @@ export async function searchJourneyPlaceFirst(
 
     const needsGenericSearch = requestedModes.some((m) => m !== "train");
     const [trainResult, genericPaths] = await Promise.all([
-      hasTrain ? trainMultiHopSearch(origin, destination, trainOpts) : Promise.resolve(null),
-      needsGenericSearch ? multimodalGraphSearch(origin, destination, opts.date, genericFilters) : Promise.resolve([]),
+      hasTrain
+        ? trainMultiHopSearch(origin, destination, trainOpts)
+        : Promise.resolve(null),
+      needsGenericSearch
+        ? multimodalGraphSearch(origin, destination, opts.date, genericFilters)
+        : Promise.resolve([]),
     ]);
 
     // --- Train's own multi-hop engine results (if train was requested) ---
@@ -108,43 +133,93 @@ export async function searchJourneyPlaceFirst(
           direct: trainResult.direct.map((c) => tagLegs(c, "train")),
           viaHub: trainResult.viaHub.map((c) => tagLegs(c, "train")),
           viaTwoHub: trainResult.viaTwoHub.map((c) => tagLegs(c, "train")),
-          viaThreeHub: trainResult.viaThreeHub.map((c) => tagLegs(c, "train"))
+          viaThreeHub: trainResult.viaThreeHub.map((c) => tagLegs(c, "train")),
         };
 
         // Merge train results
-    for (const candidate of taggedTrainResult.direct ?? []) {
-  direct.push(candidate);
-}
+        for (const candidate of taggedTrainResult.direct ?? []) {
+          direct.push(candidate);
+        }
 
-for (const candidate of taggedTrainResult.viaHub ?? []) {
-  viaHub.push(candidate);
-}
+        for (const candidate of taggedTrainResult.viaHub ?? []) {
+          viaHub.push(candidate);
+        }
 
-for (const candidate of taggedTrainResult.viaTwoHub ?? []) {
-  viaTwoHub.push(candidate);
-}
+        for (const candidate of taggedTrainResult.viaTwoHub ?? []) {
+          viaTwoHub.push(candidate);
+        }
 
-for (const candidate of taggedTrainResult.viaThreeHub ?? []) {
-  viaThreeHub.push(candidate);
-}
+        for (const candidate of taggedTrainResult.viaThreeHub ?? []) {
+          viaThreeHub.push(candidate);
+        }
 
-for (const item of trainResult.partial ?? []) {
-  partial.push(item);
-}
+        for (const item of trainResult.partial ?? []) {
+          partial.push(item);
+        }
 
         // Count modes from train results
-        for (const leg of [...taggedTrainResult.direct, ...taggedTrainResult.viaHub, ...taggedTrainResult.viaTwoHub, ...taggedTrainResult.viaThreeHub].flatMap(c => c.legs)) {
+        for (const leg of [
+          ...taggedTrainResult.direct,
+          ...taggedTrainResult.viaHub,
+          ...taggedTrainResult.viaTwoHub,
+          ...taggedTrainResult.viaThreeHub,
+        ].flatMap((c) => c.legs)) {
           bump(leg.mode, 1);
         }
 
         // For graph debug view - include train's hub exploration
-        hubsExplored = [...hubsExplored, ...trainResult.graph.hubsExplored.map(h => ({
-          code: h.code,
-          name: h.name,
-          relevance: h.relevance,
-          source: h.source
-        }))];
+        hubsExplored = [
+          ...hubsExplored,
+          ...trainResult.graph.hubsExplored.map((h) => ({
+            code: h.code,
+            name: h.name,
+            relevance: h.relevance,
+            source: h.source,
+          })),
+        ];
       }
+    }
+
+    // Explore alternate physical terminals before choosing a journey; never equate an entire city with one station.
+    if (hasTrain && opts.door?.origin && opts.door.destination) {
+      const nearest = (
+        place: typeof origin,
+        point: NonNullable<DoorPreferences["origin"]>,
+      ) => {
+        const stations = [...(place.railway?.stations || [])];
+        const cluster = Object.values(METRO_CLUSTERS).find((c) =>
+          stations.some((s) => c.stations.includes(s.code.toUpperCase())),
+        );
+        for (const code of cluster?.stations || []) {
+          const geo = getStationCoord(code);
+          if (
+            geo?.code.toUpperCase() === code.toUpperCase() &&
+            !stations.some((s) => s.code === code)
+          )
+            stations.push({ code, name: geo.name });
+        }
+        return stations
+          .map((s) => ({ station: s, geo: getStationCoord(s.code) }))
+          .filter(
+            (s) => s.geo?.code.toUpperCase() === s.station.code.toUpperCase(),
+          )
+          .sort((a, b) => distance(point, a.geo!) - distance(point, b.geo!))
+          .slice(0, 3);
+      };
+      const starts = nearest(origin, opts.door.origin),
+        ends = nearest(destination, opts.door.destination);
+      const pairs = starts
+        .flatMap((a) =>
+          ends.map((b) => [a.station.code, b.station.code] as const),
+        )
+        .slice(0, 6);
+      const extra = await Promise.allSettled(
+        pairs.map(([a, b]) => directSearch(a, b, { date: opts.date })),
+      );
+      for (const result of extra)
+        if (result.status === "fulfilled")
+          for (const candidate of result.value)
+            direct.push(tagLegs(candidate, "train"));
     }
 
     // --- Generic bounded Place-graph search results (bus/flight/cross-mode) ---
@@ -159,11 +234,26 @@ for (const item of trainResult.partial ?? []) {
       if (path.legs.length === 1) {
         direct.push({ legs: path.legs });
       } else if (path.legs.length === 2) {
-        viaHub.push({ legs: path.legs, hub: path.legs[0].to, hubSource: "static" });
+        viaHub.push({
+          legs: path.legs,
+          hub: path.legs[0].to,
+          hubSource: "static",
+        });
       } else if (path.legs.length === 3) {
-        viaTwoHub.push({ legs: path.legs, hub: path.legs[0].to, hub2: path.legs[1].to, hubSource: "static" });
+        viaTwoHub.push({
+          legs: path.legs,
+          hub: path.legs[0].to,
+          hub2: path.legs[1].to,
+          hubSource: "static",
+        });
       } else if (path.legs.length === 4) {
-        viaThreeHub.push({ legs: path.legs, hub: path.legs[0].to, hub2: path.legs[1].to, hub3: path.legs[2].to, hubSource: "static" });
+        viaThreeHub.push({
+          legs: path.legs,
+          hub: path.legs[0].to,
+          hub2: path.legs[1].to,
+          hub3: path.legs[2].to,
+          hubSource: "static",
+        });
       }
     }
 
@@ -171,7 +261,10 @@ for (const item of trainResult.partial ?? []) {
     // actually considered, regardless of whether they produced a usable edge.
     // Get hub candidates using station codes if available, otherwise use empty array for debug view.
     let genericHubs: ScoredHub[] = [];
-    if (origin.railway?.stations?.length && destination.railway?.stations?.length) {
+    if (
+      origin.railway?.stations?.length &&
+      destination.railway?.stations?.length
+    ) {
       // Use the first station from each place for hub candidate generation,
       // but score against the resolved Place's real coordinates (not just a
       // DEFAULT_HUBS code lookup) — see lib/transport/train.ts's
@@ -180,23 +273,42 @@ for (const item of trainResult.partial ?? []) {
         origin.railway.stations[0].code,
         destination.railway.stations[0].code,
         5,
-        origin.hasCoords ? { lat: origin.latitude, lon: origin.longitude } : null,
-        destination.hasCoords ? { lat: destination.latitude, lon: destination.longitude } : null
+        origin.hasCoords
+          ? { lat: origin.latitude, lon: origin.longitude }
+          : null,
+        destination.hasCoords
+          ? { lat: destination.latitude, lon: destination.longitude }
+          : null,
       );
     }
-    const genericHubsExplored = genericHubs.map((h) => ({ code: h.code, name: h.name, relevance: h.relevance, source: "static/live" }));
+    const genericHubsExplored = genericHubs.map((h) => ({
+      code: h.code,
+      name: h.name,
+      relevance: h.relevance,
+      source: "static/live",
+    }));
 
     // Merge generic hubs explored (avoiding duplicates)
-    const genericHubCodes = new Set(genericHubsExplored.map(h => h.code));
-    hubsExplored = [...hubsExplored, ...genericHubsExplored.filter(h => !genericHubCodes.has(h.code))];
+    const genericHubCodes = new Set(genericHubsExplored.map((h) => h.code));
+    hubsExplored = [
+      ...hubsExplored,
+      ...genericHubsExplored.filter((h) => !genericHubCodes.has(h.code)),
+    ];
   }
 
   // Deduplicate results to avoid combining train and generic results for the same journeys
   // We'll do a simple deduplication based on leg sequences
-  const allDirect = dedupeJourneyCandidates(direct);
-  const allViaHub = dedupeJourneyCandidates(viaHub);
-  const allViaTwoHub = dedupeJourneyCandidates(viaTwoHub);
-  const allViaThreeHub = dedupeJourneyCandidates(viaThreeHub);
+  const valid = (c: JourneyCandidate) =>
+    c.extensionType !== "origin_extension" &&
+    c.legs.every(
+      (l) =>
+        l.mode !== "train" ||
+        runsOnBoardingDate(l.runningDays, opts.date, l.depAbsMin),
+    );
+  const allDirect = dedupeJourneyCandidates(direct.filter(valid));
+  const allViaHub = dedupeJourneyCandidates(viaHub.filter(valid));
+  const allViaTwoHub = dedupeJourneyCandidates(viaTwoHub.filter(valid));
+  const allViaThreeHub = dedupeJourneyCandidates(viaThreeHub.filter(valid));
 
   const modesAvailable: Mode[] = requestedModes.filter((m) => {
     // For all modes, check if we got any candidates for this mode
@@ -205,8 +317,20 @@ for (const item of trainResult.partial ?? []) {
 
   const graph = {
     nodesDiscovered: hubsExplored.length + 2,
-    edgesDiscovered: [...allDirect, ...allViaHub, ...allViaTwoHub, ...allViaThreeHub].reduce((n, c) => n + c.legs.length, 0),
-    layers: allViaThreeHub.length > 0 ? 4 : allViaTwoHub.length > 0 ? 3 : allViaHub.length > 0 ? 2 : 1,
+    edgesDiscovered: [
+      ...allDirect,
+      ...allViaHub,
+      ...allViaTwoHub,
+      ...allViaThreeHub,
+    ].reduce((n, c) => n + c.legs.length, 0),
+    layers:
+      allViaThreeHub.length > 0
+        ? 4
+        : allViaTwoHub.length > 0
+          ? 3
+          : allViaHub.length > 0
+            ? 2
+            : 1,
     hubsExplored,
     dynamicHubsUsed: false, // TODO: Implement dynamic hubs detection
     twoHubUsed: allViaTwoHub.length > 0,
@@ -227,15 +351,20 @@ for (const item of trainResult.partial ?? []) {
 }
 
 // Helper function to deduplicate journey candidates based on their leg sequences
-function dedupeJourneyCandidates(candidates: JourneyCandidate[]): JourneyCandidate[] {
+function dedupeJourneyCandidates(
+  candidates: JourneyCandidate[],
+): JourneyCandidate[] {
   const seen = new Set<string>();
   const result: JourneyCandidate[] = [];
 
   for (const candidate of candidates) {
     // Create a unique key based on the sequence of legs
-    const key = candidate.legs.map(leg =>
-      `${leg.mode}:${leg.trainNo || 'unknown'}:${leg.from}:${leg.to}:${leg.departure}:${leg.arrival}`
-    ).join('|');
+    const key = candidate.legs
+      .map(
+        (leg) =>
+          `${leg.mode}:${leg.trainNo || "unknown"}:${leg.from}:${leg.to}:${leg.departure}:${leg.arrival}`,
+      )
+      .join("|");
 
     if (!seen.has(key)) {
       seen.add(key);
@@ -244,17 +373,4 @@ function dedupeJourneyCandidates(candidates: JourneyCandidate[]): JourneyCandida
   }
 
   return result;
-}
-
-
-function emptyGraphResult(): GraphDiscoveryResult {
-  return {
-    direct: [],
-    viaHub: [],
-    viaTwoHub: [],
-    viaThreeHub: [],
-    partial: [],
-    graph: { nodesDiscovered: 0, edgesDiscovered: 0, layers: 1, hubsExplored: [], dynamicHubsUsed: false, twoHubUsed: false, threeHubUsed: false },
-    suggestion: null,
-  };
 }

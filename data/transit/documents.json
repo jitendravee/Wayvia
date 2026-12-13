@@ -1,0 +1,38 @@
+{
+  "entities": [
+    {
+      "id": "mumbai-airport",
+      "name": "Mumbai CSMIA airport ground transport",
+      "aliases": ["BOM", "CSMIA", "Mumbai airport"]
+    }
+  ],
+  "sources": [
+    {
+      "id": "csmia-ground-transport",
+      "title": "CSMIA airport ground transport",
+      "publisher": "Mumbai International Airport Limited",
+      "url": "https://csmia-mumbai.adaniairports.com/en/airport-facilities/transport",
+      "file": "mumbai-airport.html",
+      "kind": "html",
+      "historical": false,
+      "note": "Published operator guidance; publication date unknown. Vehicle availability, routes, pickup locations and operating status must be reconfirmed. This page is not a live departure feed.",
+      "sections": [
+        {
+          "entityIds": ["mumbai-airport"],
+          "start": "Suburban Trains",
+          "end": "Luxury AC Buses"
+        },
+        {
+          "entityIds": ["mumbai-airport"],
+          "start": "Bus\n",
+          "end": "Auto Rickshaw"
+        },
+        {
+          "entityIds": ["mumbai-airport"],
+          "start": "Inter Terminal Coach Facility",
+          "end": "Luxury AC Buses"
+        }
+      ]
+    }
+  ]
+}

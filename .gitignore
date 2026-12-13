@@ -5,6 +5,13 @@
 /data/local-transit/raw/
 /data/local-transit/*.gz
 /data/local-transit/*.tmp
+/data/local-transit/versions/
+/data/local-transit/metadata/
+/data/local-transit/runs/
+/data/local-transit/*.lock
+/data/wayvaya/
+/data/infrastructure/
+/data/documents/
 /data/station-rag/index.json.tmp
 /tmp/pdfs/
 /node_modules
@@ -46,3 +53,8 @@ Thumbs.db
 !.vscode/extensions.json
 !.vscode/settings.json
 .idea
+
+/.next-wayvaya/
+/.next-wayvaya-build/
+
+__pycache__/

@@ -1,22 +1,10 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import {
-  ArrowRight,
-  Bus,
-  CalendarDays,
-  LayoutGrid,
-  Plane,
-  Shuffle,
-  TrainFront,
-} from "lucide-react";
+import { ArrowRight } from "lucide-react";
 import type { StopEntry } from "./JourneyStopsForm";
 import JourneyStopsForm from "./JourneyStopsForm";
 import type { Mode, TripLeg } from "../types";
-import { todayIso } from "@/lib/date";
-import ModeSelector from "./ModeSelector";
-import { useResolvedPlace } from '@/lib/query/resolvedPlace';
-import { useDebouncedValue } from "@/lib/hooks/useDebouncedValue";
 import { FilterState } from "./filters";
 import DoorPointInput from "./DoorPointInput";
 import type { DoorPreferences } from "@/lib/door-to-door/types";
@@ -33,29 +21,7 @@ export interface SearchFormValues {
   modes: Mode[];
 }
 
-export const ALL_SEARCH_MODES: Mode[] = ["train","bus"];
-
-/* ------------------------------------------------------------------ */
-/* Mode chips – unchanged                                             */
-/* ------------------------------------------------------------------ */
-
-const MODE_PRESETS: {
-  key: string;
-  label: string;
-  icon: React.ComponentType<{ size?: number }>;
-  modes: Mode[];
-}[] = [
-  { key: "all", label: "All Modes", icon: LayoutGrid, modes: ALL_SEARCH_MODES },
-  { key: "train", label: "Trains", icon: TrainFront, modes: ["train"] },
-  { key: "bus", label: "Buses", icon: Bus, modes: ["bus"] },
-  { key: "flight", label: "Flights", icon: Plane, modes: ["flight"] },
-  {
-    key: "mix",
-    label: "Mix (Multimodal)",
-    icon: Shuffle,
-    modes: ALL_SEARCH_MODES,
-  },
-];
+export const ALL_SEARCH_MODES: Mode[] = ["train", "bus"];
 
 interface Props {
   values: SearchFormValues;
@@ -76,8 +42,6 @@ export default function SearchForm({
   extraStops,
   onExtraStopsChange,
   onSubmit,
-  filters,
-  onFiltersChange,
   onSubmitMulti,
   loading,
 }: Props) {
@@ -98,30 +62,28 @@ export default function SearchForm({
   // Tracks the last from/to WE sent up via onChange, so the sync effect
   // below can tell "the parent just echoed back what I typed" apart from
   // a genuine external change (URL params, a saved search loading, etc).
-  const lastSentRef = useRef({ from: values.from, to: values.to, date: values.date });
+  const lastSentRef = useRef({
+    from: values.from,
+    to: values.to,
+    date: values.date,
+  });
 
   useEffect(() => {
     const externalFrom = values.from !== lastSentRef.current.from;
     const externalTo = values.to !== lastSentRef.current.to;
     const externalDate = values.date !== lastSentRef.current.date;
     if (!externalFrom && !externalTo && !externalDate) return; // our own change echoing back — ignore
-    lastSentRef.current = { from: values.from, to: values.to, date: values.date };
+    lastSentRef.current = {
+      from: values.from,
+      to: values.to,
+      date: values.date,
+    };
     setOrigin(values.from);
     setStops([
       { id: "base", to: values.to, date: values.date },
       ...extraStops.map((s) => ({ ...s })),
     ]);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [values.from, values.to, values.date, extraStops]);
-
-  // Resolved place data for origin and destination — debounced so this
-  // only hits /api/places after the user pauses, not on every keystroke.
-  // Used purely for the search button's loading/disabled state; it no
-  // longer feeds back into `origin`/`stops`.
-  const debouncedFrom = useDebouncedValue(values.from, 300);
-  const debouncedTo = useDebouncedValue(values.to, 300);
-  const { isLoading: originLoading } = useResolvedPlace(debouncedFrom);
-  const { isLoading: destinationLoading } = useResolvedPlace(debouncedTo);
 
   // Whenever the route changes inside JourneyStopsForm, update the parent.
   const handleOriginChange = (newOrigin: string) => {
@@ -138,7 +100,11 @@ export default function SearchForm({
     // The first stop holds the main destination and date.
     const first = newStops[0];
     const rest = newStops.slice(1);
-    lastSentRef.current = { ...lastSentRef.current, to: first.to, date: first.date };
+    lastSentRef.current = {
+      ...lastSentRef.current,
+      to: first.to,
+      date: first.date,
+    };
     onChange({
       ...values,
       to: first.to,
@@ -186,32 +152,8 @@ export default function SearchForm({
 
   const multi = stops.length > 1;
   const invalid = legs.some(
-    (l) =>
-      !l.from ||
-      !l.to ||
-      !l.date ||
-      l.from === l.to,
+    (l) => !l.from || !l.to || !l.date || l.from === l.to,
   );
-
-  // Mode chip state.
-  const [modePreset, setModePreset] = useState<string>("all");
-
-  useEffect(() => {
-    if (values.modes.length === 1) {
-      const single = MODE_PRESETS.find(
-        (p) => p.modes.length === 1 && p.modes[0] === values.modes[0],
-      );
-      if (single) setModePreset(single.key);
-    }
-    if (values.modes.length === ALL_SEARCH_MODES.length) {
-      setModePreset((prev) => (prev === "mix" ? prev : "all"));
-    }
-  }, [values.modes]);
-
-  function selectModePreset(preset: (typeof MODE_PRESETS)[number]) {
-    setModePreset(preset.key);
-    onChange({ ...values, modes: preset.modes });
-  }
 
   // Submit handler.
   function handleSubmit(e: React.FormEvent) {
@@ -233,13 +175,13 @@ export default function SearchForm({
   const searchButton = (
     <button
       type="submit"
-      disabled={(loading || originLoading || destinationLoading) || invalid}
+      disabled={loading || invalid}
       className="flex h-11 flex-1 items-center justify-center gap-2 whitespace-nowrap rounded-xl bg-gradient-to-r from-violet to-violet-dark px-5 font-display text-sm font-semibold text-white shadow-sm shadow-violet-soft transition-transform hover:scale-[1.02] active:scale-[0.98] disabled:opacity-50 disabled:hover:scale-100 sm:flex-none"
     >
-      {(loading || originLoading || destinationLoading) ? (
+      {loading ? (
         <>
           <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-white/40 border-t-white" />
-          Searching…
+          Planning journey…
         </>
       ) : multi ? (
         `Find my ${legs.length}-stop trip`
@@ -255,7 +197,7 @@ export default function SearchForm({
   return (
     <form
       onSubmit={handleSubmit}
-      className="mb-6 overflow-visible rounded-2xl border border-border bg-white shadow-sm shadow-violet-soft/40"
+      className="wayvaya-search mb-8 overflow-visible rounded-2xl border border-slate-200 bg-white"
     >
       {/* The route input – now using the full JourneyStopsForm */}
       <div className="px-4 py-4 sm:px-5">
@@ -279,15 +221,130 @@ export default function SearchForm({
           </p>
         )}
       </div>
-      <div className="border-t border-teal-100 bg-teal-50/40 px-4 py-4 sm:px-5">
-        <h2 className="text-sm font-semibold text-teal-950">Plan from your door to your destination</h2>
-        <p className="mt-1 text-xs leading-5 text-slate-600">Optional: select both exact places to add local travel to every result card. Search a place, then choose its matching location. These addresses stay out of shared journey links.</p>
+      <div className="border-t border-violet-100 bg-violet-50/40 px-4 py-4 sm:px-5">
+        <h2 className="text-sm font-semibold text-slate-950">
+          Plan from your door to your destination
+        </h2>
+        <p className="mt-1 text-xs leading-5 text-slate-600">
+          Choose precise places so local access can influence your route. Your
+          addresses stay out of shared links.
+        </p>
         <div className="mt-3 grid gap-4 md:grid-cols-2">
-          <DoorPointInput label="Start at your door / landmark" currentLocation disabled={loading} value={values.door?.origin} onChange={(origin) => onChange({ ...values, door: { boardingBufferMin: 30, ...values.door, origin } })} />
-          <DoorPointInput label="End at your exact destination" disabled={loading} value={values.door?.destination} onChange={(destination) => onChange({ ...values, door: { boardingBufferMin: 30, ...values.door, destination } })} />
+          <DoorPointInput
+            label="Start at your door / landmark"
+            currentLocation
+            disabled={loading}
+            value={values.door?.origin}
+            onChange={(origin) =>
+              onChange({
+                ...values,
+                door: { boardingBufferMin: 30, ...values.door, origin },
+              })
+            }
+          />
+          <DoorPointInput
+            label="End at your exact destination"
+            disabled={loading}
+            value={values.door?.destination}
+            onChange={(destination) =>
+              onChange({
+                ...values,
+                door: { boardingBufferMin: 30, ...values.door, destination },
+              })
+            }
+          />
         </div>
-        <label className="mt-3 flex flex-wrap items-center gap-2 text-xs text-slate-700">Allow before each boarding<select aria-label="Boarding allowance" disabled={loading} value={values.door?.boardingBufferMin ?? 30} onChange={(e) => onChange({ ...values, door: { ...values.door, boardingBufferMin: Number(e.target.value) } })} className="rounded-lg border border-slate-300 bg-white px-2 py-1">{[15, 30, 45, 60, 90, 120].map((min) => <option key={min} value={min}>{min} minutes</option>)}</select></label>
-        <p className="mt-2 text-[11px] text-slate-500">Free prototype services: Photon place search and Transitous / OpenStreetMap routing. Selected coordinates are sent to the router. Coverage and predictions vary by city.</p>
+        <label className="mt-3 flex flex-wrap items-center gap-2 text-xs text-slate-700">
+          Allow before each boarding
+          <select
+            aria-label="Boarding allowance"
+            disabled={loading}
+            value={values.door?.boardingBufferMin ?? 30}
+            onChange={(e) =>
+              onChange({
+                ...values,
+                door: {
+                  ...values.door,
+                  boardingBufferMin: Number(e.target.value),
+                },
+              })
+            }
+            className="rounded-lg border border-slate-300 bg-white px-2 py-1"
+          >
+            {[15, 30, 45, 60, 90, 120].map((min) => (
+              <option key={min} value={min}>
+                {min} minutes
+              </option>
+            ))}
+          </select>
+        </label>
+        <div className="mt-4 flex flex-wrap items-center gap-4 text-xs text-slate-700">
+          <label>
+            Leave home after{" "}
+            <input
+              aria-label="Earliest departure from home"
+              type="time"
+              value={values.door?.departureTime || ""}
+              onChange={(e) =>
+                onChange({
+                  ...values,
+                  door: {
+                    boardingBufferMin: 30,
+                    ...values.door,
+                    departureTime: e.target.value || undefined,
+                  },
+                })
+              }
+              className="ml-2 rounded-lg border border-slate-300 bg-white p-2"
+            />
+          </label>
+          <label>
+            Maximum walking{" "}
+            <select
+              aria-label="Maximum total walking per local connection"
+              value={values.door?.maxWalkM || 1400}
+              onChange={(e) =>
+                onChange({
+                  ...values,
+                  door: {
+                    boardingBufferMin: 30,
+                    ...values.door,
+                    maxWalkM: Number(e.target.value),
+                  },
+                })
+              }
+              className="ml-2 rounded-lg border border-slate-300 bg-white p-2"
+            >
+              {[500, 1000, 1400, 2000, 3000].map((m) => (
+                <option key={m} value={m}>
+                  {m} m
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="flex items-center gap-2">
+            <input
+              type="checkbox"
+              checked={values.door?.wheelchair || false}
+              onChange={(e) =>
+                onChange({
+                  ...values,
+                  door: {
+                    boardingBufferMin: 30,
+                    ...values.door,
+                    wheelchair: e.target.checked,
+                  },
+                })
+              }
+            />
+            Wheelchair accessible
+          </label>
+        </div>
+        <p className="mt-2 text-[11px] text-slate-500">
+          Address search uses OpenStreetMap-derived data. Local schedules and
+          street routing depend on regional coverage; live predictions are
+          labelled separately.
+        </p>
       </div>
     </form>
   );

@@ -1,4 +1,5 @@
 "use client";
+/* eslint-disable react-hooks/set-state-in-effect -- Hydrate the existing share-link search contract once on mount. */
 import { useEffect, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import SearchForm, {
@@ -6,7 +7,6 @@ import SearchForm, {
   SearchFormValues,
 } from "../components/SearchForm";
 import { StopEntry } from "../components/JourneyStopsForm";
-import NarrativeBanner from "../components/NarrativeBanner";
 import SearchProgressLoader from "../components/SearchProgressLoader";
 import MultiLegResults from "../components/MultiLegResults";
 import {
@@ -14,9 +14,12 @@ import {
   FilterState,
   TransportFilter,
 } from "../components/filters";
-import { SearchResponse, MultiSearchResponse, TripLeg } from "../types";
+import { MultiSearchResponse, TripLeg } from "../types";
 import { todayIso } from "@/lib/date";
-import { readSearchStream, SearchStreamError } from "@/lib/journey/searchStream";
+import { plannedJourney } from "@/lib/query/plannedJourney";
+import CoveragePanel from "./CoveragePanel";
+import ActiveTrips from "./ActiveTrips";
+import { Route, MapPin, ShieldCheck } from "lucide-react";
 const PAGE_SIZE = 10;
 
 export function PageInner() {
@@ -105,34 +108,63 @@ export function PageInner() {
       params.set("transport", activeTransport);
     }
 
-    const deadline = setTimeout(() => abortController.abort(new DOMException("Search timed out", "TimeoutError")), 90000);
+    const deadline = setTimeout(
+      () =>
+        abortController.abort(
+          new DOMException("Search timed out", "TimeoutError"),
+        ),
+      90000,
+    );
     try {
-      let result: SearchResponse | null = null;
-      try {
-        const response = await fetch(`/api/search/stream?${params}`, { signal: abortController.signal });
-        result = await readSearchStream(response, (step, detail) => {
-          if (!abortController.signal.aborted) setProgressState({ step, liveDetail: detail });
-        });
-      } catch (streamError) {
-        // A terminal server error must be shown, not swallowed or retried as a second full search.
-        if (abortController.signal.aborted || streamError instanceof SearchStreamError) throw streamError;
-        console.warn("Search stream interrupted; trying standard search:", streamError);
-      }
-      if (!result) {
-        const response = await fetch(`/api/search?${params}`, { signal: abortController.signal });
-        result = await response.json();
-        if (!response.ok) throw new Error(result?.error || `Search failed (${response.status})`);
-      }
-      if (abortController.signal.aborted || activeSearchAbortRef.current !== abortController) return;
-      if (!result) throw new Error("Search returned no response. Please try again.");
-      setTripData({ legs: [{ from: effective.from, to: effective.to, date: effective.date }], results: [result] });
+      const result = await plannedJourney(
+        {
+          from: effective.from,
+          to: effective.to,
+          date: effective.date,
+          travelClass: effective.travelClass,
+          quota: effective.quota,
+          maxHubs: effective.maxHubs,
+          maxConnections: effective.maxConnections,
+          page: targetPage,
+          pageSize: PAGE_SIZE,
+          modes: effective.modes,
+          transport: activeTransport,
+          door: effective.door,
+        },
+        abortController.signal,
+        (step, detail) => {
+          if (!abortController.signal.aborted)
+            setProgressState({ step, liveDetail: detail });
+        },
+      );
+      if (
+        abortController.signal.aborted ||
+        activeSearchAbortRef.current !== abortController
+      )
+        return;
+      if (!result)
+        throw new Error("Search returned no response. Please try again.");
+      setTripData({
+        legs: [
+          { from: effective.from, to: effective.to, date: effective.date },
+        ],
+        results: [result],
+      });
       setTripVersion((v) => v + 1);
     } catch (err: unknown) {
       if (activeSearchAbortRef.current !== abortController) return;
-      if (abortController.signal.aborted && abortController.signal.reason?.name !== "TimeoutError") return;
-      setError(abortController.signal.reason?.name === "TimeoutError"
-        ? "Search took too long. Please try fewer connections or retry."
-        : err instanceof Error ? err.message : "Search failed. Please try again.");
+      if (
+        abortController.signal.aborted &&
+        abortController.signal.reason?.name !== "TimeoutError"
+      )
+        return;
+      setError(
+        abortController.signal.reason?.name === "TimeoutError"
+          ? "Search took too long. Please try fewer connections or retry."
+          : err instanceof Error
+            ? err.message
+            : "Search failed. Please try again.",
+      );
     } finally {
       clearTimeout(deadline);
       if (activeSearchAbortRef.current === abortController) setLoading(false);
@@ -168,13 +200,34 @@ export function PageInner() {
       if (activeTransport) {
         params.set("transport", activeTransport);
       }
-      const res = await fetch(`/api/search/multi?${params}`, {
-        signal: abortController.signal,
-      });
-      const json: MultiSearchResponse = await res.json();
+      await fetch("/api/v1/session", { signal: abortController.signal });
+      const results = await Promise.all(
+        legs.map((leg, i) =>
+          plannedJourney(
+            {
+              ...leg,
+              travelClass: form.travelClass,
+              quota: form.quota,
+              maxHubs: form.maxHubs,
+              maxConnections: form.maxConnections,
+              page: 1,
+              pageSize: PAGE_SIZE,
+              modes: form.modes,
+              transport: activeTransport,
+              door: form.door
+                ? {
+                    ...form.door,
+                    includeFirstMile: i === 0,
+                    includeLastMile: i === legs.length - 1,
+                  }
+                : undefined,
+            },
+            abortController.signal,
+          ),
+        ),
+      );
+      const json: MultiSearchResponse = { legs, results };
       if (abortController.signal.aborted) return;
-      if (!res.ok)
-        throw new Error(json.error || `Request failed (${res.status})`);
       setTripData(json);
       setTripVersion((v) => v + 1);
     } catch (err: unknown) {
@@ -297,7 +350,37 @@ export function PageInner() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   return (
-    <main className="mx-auto md:mx-10 px-5 pb-24 pt-10 sm:px-6">
+    <main className="wayvaya-planner mx-auto max-w-[1440px] px-4 pb-24 pt-8 sm:px-8 lg:px-10">
+      <header className="wayvaya-planner-intro mb-8 grid items-center gap-6 lg:grid-cols-[1fr_auto]">
+        <div>
+          <p className="mb-3 flex items-center gap-2 text-[11px] font-bold uppercase tracking-[.2em] text-violet">
+            <span className="h-1.5 w-1.5 rounded-full bg-violet" />
+            The whole way, together
+          </p>
+          <h1 className="max-w-3xl text-3xl font-semibold leading-tight tracking-tight text-slate-950 sm:text-5xl">
+            Every connection.
+            <br className="hidden sm:block" /> One complete journey.
+          </h1>
+          <p className="mt-4 max-w-xl text-sm leading-6 text-slate-600">
+            From your front door to your final stop. Find trains and local
+            connections, understand every change, and keep your next step close.
+          </p>
+        </div>
+        <div className="hidden items-center gap-3 rounded-2xl border border-violet-100 bg-white/80 p-5 lg:flex">
+          <span className="rounded-full bg-violet-50 p-3 text-violet">
+            <MapPin size={20} />
+          </span>
+          <span className="h-px w-8 bg-violet-200" />
+          <span className="rounded-full bg-violet p-3 text-white">
+            <Route size={20} />
+          </span>
+          <span className="h-px w-8 bg-violet-200" />
+          <span className="rounded-full bg-emerald-50 p-3 text-emerald-700">
+            <ShieldCheck size={20} />
+          </span>
+        </div>
+      </header>
+      <ActiveTrips />
       <SearchForm
         values={form}
         onChange={setForm}
@@ -342,12 +425,13 @@ export function PageInner() {
           doorPreferences={form.door}
         />
       )}
-      <p className="mt-10 border-t border-border pt-5 text-[12px] leading-relaxed text-ink-dim">
-        Direct trains and junction-connection routes are always searched
-        together — never one only after the other looks thin. Seat availability
-        and fare come live from s.erail.in. Bus and flight results will slot in
-        as additional modes above once wired up, alongside the same train
-        alternatives shown here.
+      <div className="mt-8">
+        <CoveragePanel />
+      </div>
+      <p className="mt-6 text-xs leading-5 text-slate-600">
+        Schedules, availability and guidance have different sources and update
+        times. Check each journey’s coverage and confirm service details with
+        the operator before travelling.
       </p>
     </main>
   );

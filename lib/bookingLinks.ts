@@ -46,7 +46,20 @@ function formatConfirmTktDate(dateStr?: string, dayOffset = 0): string {
 
 /** Formats date into DD-MMM-YYYY for RedBus (e.g. "15-Sep-2026") */
 function formatRedbusDate(dateStr?: string): string {
-  const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  const months = [
+    "Jan",
+    "Feb",
+    "Mar",
+    "Apr",
+    "May",
+    "Jun",
+    "Jul",
+    "Aug",
+    "Sep",
+    "Oct",
+    "Nov",
+    "Dec",
+  ];
   const d = dateStr ? new Date(`${dateStr.slice(0, 10)}T00:00:00`) : new Date();
   if (Number.isNaN(d.getTime())) return "";
   const day = String(d.getDate()).padStart(2, "0");
@@ -78,19 +91,19 @@ export function getTrainBookingProviders(params: {
   travelClass?: string;
   dayOffset?: number;
 }): BookingProviderOption[] {
-  const { from, to, date, trainNo, dayOffset } = params;
+  const { from, to, date, dayOffset } = params;
   const fromCode = from.trim().toUpperCase();
   const toCode = to.trim().toUpperCase();
   const dateFormatted = formatConfirmTktDate(date, dayOffset);
 
   // ConfirmTkt deep link with pre-filled stations and journey date in DD-MM-YYYY format
   const confirmTktUrl = `https://www.confirmtkt.com/rbooking/trains/from/${encodeURIComponent(
-    fromCode
+    fromCode,
   )}/to/${encodeURIComponent(toCode)}/${encodeURIComponent(dateFormatted)}`;
 
   // Ixigo Trains route search
   const ixigoUrl = `https://www.ixigo.com/trains/${encodeURIComponent(fromCode)}-to-${encodeURIComponent(
-    toCode
+    toCode,
   )}-trains`;
 
   // IRCTC official portal
@@ -183,7 +196,7 @@ export function getFlightBookingProviders(params: {
 }): BookingProviderOption[] {
   const { from, to, date } = params;
   const gFlightsUrl = `https://www.google.com/travel/flights?q=flights+from+${encodeURIComponent(
-    from
+    from,
   )}+to+${encodeURIComponent(to)}${date ? `+on+${encodeURIComponent(date)}` : ""}`;
 
   return [
@@ -200,13 +213,24 @@ export function getFlightBookingProviders(params: {
 /**
  * High-level helper to retrieve all options for a given leg.
  */
-export function getLegBookingOptions(leg: AnnotatedLeg, date?: string): BookingProviderOption[] {
+export function getLegBookingOptions(
+  leg: AnnotatedLeg,
+  date?: string,
+): BookingProviderOption[] {
   const dayOffset = leg.depAbsMin ? Math.floor(leg.depAbsMin / 1440) : 0;
+  const boardingDate =
+    date && dayOffset > 0
+      ? new Date(
+          Date.parse(date.slice(0, 10) + "T12:00:00Z") + dayOffset * 86400000,
+        )
+          .toISOString()
+          .slice(0, 10)
+      : date;
   if (leg.mode === "bus") {
     return getBusBookingProviders({
       from: leg.from,
       to: leg.to,
-      date,
+      date: boardingDate,
       existingUrl: leg.bookingUrl,
     });
   }
@@ -214,7 +238,7 @@ export function getLegBookingOptions(leg: AnnotatedLeg, date?: string): BookingP
     return getFlightBookingProviders({
       from: leg.from,
       to: leg.to,
-      date,
+      date: boardingDate,
     });
   }
   return getTrainBookingProviders({
@@ -234,4 +258,3 @@ export function getPrimaryBookingUrl(leg: AnnotatedLeg, date?: string): string {
   const primary = options.find((o) => o.isPrimary) || options[0];
   return primary?.url || "https://www.irctc.co.in/nget/train-search";
 }
-

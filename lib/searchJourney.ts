@@ -1,15 +1,25 @@
 import { searchJourneyPlaceFirst } from "@/lib/journey/searchService";
-import { annotateWithAvailability, annotatePartialCoverage } from "@/lib/availability";
+import {
+  annotateWithAvailability,
+  annotatePartialCoverage,
+} from "@/lib/availability";
 import { rankJourneys, buildNarrative } from "@/lib/score";
 import { buildMapOverview } from "@/lib/mapOverview";
 import type { Mode } from "@/lib/graph/types";
 import type { SearchResponse } from "@/app/types";
-import type { SortKey, ConnectionFilter, DepartureWindow, TransportFilter } from "@/app/components/filters";
+import type {
+  SortKey,
+  ConnectionFilter,
+  DepartureWindow,
+  TransportFilter,
+} from "@/app/components/filters";
 import { applyFilters } from "@/app/components/filters";
 import { getOrCreatePlace } from "@/lib/places/repository";
 import { createSearchCache, type CandidateGenerationResult } from "@/lib/cache";
-import type { PartialCoverage } from "@/lib/graph/discover";
-import { stitchCompositeJourneys } from "@/lib/graph/gapStitcher";
+import { evaluateDoorCandidates } from "@/lib/journey/unified";
+import type { DoorPreferences } from "@/lib/door-to-door/types";
+import { rankDoorJourneys } from "./journey/door-ranking";
+import { providerFailures } from "./transport/observations";
 
 /**
  * Local memory cache for candidate generation results.
@@ -30,6 +40,7 @@ const searchCache = createSearchCache({
 const inflightPromises = new Map<string, Promise<CandidateGenerationResult>>();
 
 export interface JourneySearchParams {
+  door?: DoorPreferences;
   onProgress?: (progress: { step: number; detail: string }) => void;
   from: string;
   to: string;
@@ -69,9 +80,14 @@ export interface JourneySearchParams {
  * maxConnections, modes). Post-generation filters (sort, budget, etc.) are
  * applied after retrieving the cached candidate set.
  */
-export async function runJourneySearch(params: JourneySearchParams): Promise<SearchResponse> {
-  params.onProgress?.({ step: 1, detail: "Discovering direct services and connecting routes…" });
-  const { from, to, date, travelClass, quota, maxHubs, maxConnections, page, pageSize, modes, sort, connections, confirmedOnly, departure, arrival, maxFare, maxDuration, transport } = params;
+export async function runJourneySearch(
+  params: JourneySearchParams,
+): Promise<SearchResponse> {
+  params.onProgress?.({
+    step: 1,
+    detail: "Discovering direct services and connecting routes…",
+  });
+  const { from, to, date, maxHubs, maxConnections, modes } = params;
 
   // --- 1. Resolve place queries to get stable place IDs for caching ---
   // We need to resolve the place queries to get stable IDs.
@@ -97,19 +113,23 @@ export async function runJourneySearch(params: JourneySearchParams): Promise<Sea
     maxHubs,
     maxConnections,
     modes: modeList,
+    origin: params.door?.origin
+      ? { lat: params.door.origin.lat, lon: params.door.origin.lon }
+      : undefined,
+    destination: params.door?.destination
+      ? { lat: params.door.destination.lat, lon: params.door.destination.lon }
+      : undefined,
   });
 
   // --- 3. Try to get cached candidate generation result ---
   let candidateResult: CandidateGenerationResult | null = null;
-  let cacheHit = false;
 
   // Check for in-flight promise first (to deduplicate concurrent requests)
   const inFlight = inflightPromises.get(cacheKey);
   if (inFlight) {
     try {
       candidateResult = await inFlight;
-      cacheHit = true; // treat as hit for logging purposes
-    } catch (err) {
+    } catch {
       // If the in-flight promise failed, remove it and fall back to uncached
       inflightPromises.delete(cacheKey);
       // fall through to uncached
@@ -121,21 +141,21 @@ export async function runJourneySearch(params: JourneySearchParams): Promise<Sea
     const cached = await searchCache.get(cacheKey);
     if (cached !== null) {
       candidateResult = cached;
-      cacheHit = true;
     }
   }
 
   // --- 4. If cache miss, run the expensive discovery and cache the result ---
   if (candidateResult === null) {
     // Create a promise for the uncached search to deduplicate concurrent misses
-    const uncachedPromise = runJourneySearchUncached(params)
-      .then(async (result) => {
+    const uncachedPromise = runJourneySearchUncached(params).then(
+      async (result) => {
         // Cache the result
-        await searchCache.set(cacheKey, result);
+        if (!providerFailures()) await searchCache.set(cacheKey, result);
         // Remove from in-flight map
         inflightPromises.delete(cacheKey);
         return result;
-      });
+      },
+    );
 
     // Store the promise in the in-flight map to deduplicate
     inflightPromises.set(cacheKey, uncachedPromise);
@@ -157,14 +177,17 @@ export async function runJourneySearch(params: JourneySearchParams): Promise<Sea
  * Used when we cannot generate a cache key (e.g., place resolution fails)
  * or as the underlying implementation for cache misses.
  */
-async function runJourneySearchUncached(params: JourneySearchParams): Promise<CandidateGenerationResult> {
-  const { from, to, date, travelClass, quota, maxHubs, maxConnections, modes } = params;
+async function runJourneySearchUncached(
+  params: JourneySearchParams,
+): Promise<CandidateGenerationResult> {
+  const { from, to, date, maxHubs, maxConnections, modes } = params;
   // searchJourneyPlaceFirst returns the exact shape of CandidateGenerationResult
   return await searchJourneyPlaceFirst(from, to, {
     date,
     maxHubs,
     maxConnections,
     modes,
+    door: params.door,
   });
 }
 
@@ -174,10 +197,38 @@ async function runJourneySearchUncached(params: JourneySearchParams): Promise<Ca
  */
 async function buildSearchResponseFromCandidateResult(
   candidateResult: CandidateGenerationResult,
-  params: JourneySearchParams
+  params: JourneySearchParams,
 ): Promise<SearchResponse> {
-  const { from, to, date, travelClass, quota, maxHubs, maxConnections, page, pageSize, modes, sort, connections, confirmedOnly, departure, arrival, maxFare, maxDuration, transport } = params;
-  const { direct, viaHub, viaTwoHub, viaThreeHub, partial, graph, suggestion, modesAvailable, candidatesByMode } = candidateResult;
+  const {
+    from,
+    to,
+    date,
+    travelClass,
+    quota,
+    maxConnections,
+    page,
+    pageSize,
+    modes,
+    sort,
+    connections,
+    confirmedOnly,
+    departure,
+    arrival,
+    maxFare,
+    maxDuration,
+    transport,
+  } = params;
+  const {
+    direct,
+    viaHub,
+    viaTwoHub,
+    viaThreeHub,
+    partial,
+    graph,
+    suggestion,
+    modesAvailable,
+    candidatesByMode,
+  } = candidateResult;
   const allCandidates = [...direct, ...viaHub, ...viaTwoHub, ...viaThreeHub];
 
   // If no candidates, handle the no-results case
@@ -213,7 +264,12 @@ async function buildSearchResponseFromCandidateResult(
       candidatesByMode,
       graph,
       maxConnections,
-      candidates: { direct: 0, oneConnection: 0, twoConnection: 0, threeConnection: 0 },
+      candidates: {
+        direct: 0,
+        oneConnection: 0,
+        twoConnection: 0,
+        threeConnection: 0,
+      },
       narrative: buildNarrative(null, 0, 0, 0, 0, partial.length, 0, 0),
       suggestion,
       results: null,
@@ -223,49 +279,33 @@ async function buildSearchResponseFromCandidateResult(
   }
 
   // Annotate with availability (this step is not cached because it depends on travelClass, quota, date)
-  params.onProgress?.({ step: 2, detail: `Checking seat availability across ${allCandidates.length} candidate journeys…` });
+  params.onProgress?.({
+    step: 2,
+    detail: `Checking seat availability across ${allCandidates.length} candidate journeys…`,
+  });
   const [annotated, annotatedPartial] = await Promise.all([
-    annotateWithAvailability(allCandidates, date, travelClass, quota, { onFares: (count) => params.onProgress?.({ step: 3, detail: `Availability received. Checking fares for ${count} available legs, with a 6-second fare lookup limit…` }) }),
+    annotateWithAvailability(allCandidates, date, travelClass, quota, {
+      onFares: (count) =>
+        params.onProgress?.({
+          step: 3,
+          detail: `Availability received. Checking fares for ${count} available legs, with a 6-second fare lookup limit…`,
+        }),
+    }),
     annotatePartialCoverage(partial, date, travelClass, quota),
   ]);
 
   let allAnnotated = [...annotated];
 
-  // If confirmed routes are thin or partial coverage exists, stitch composite struggle routes
-  // (Gap legs use bus transit, so only stitch when non-train/bus modes are permissible)
-  const allowBusGaps = transport !== "train" && (!modes || modes.includes("bus"));
-  if (partial.length > 0 && allowBusGaps) {
-    try {
-      const compositeCandidates = stitchCompositeJourneys(from, to, partial, allAnnotated, 4);
-      if (compositeCandidates.length > 0) {
-        // Provide precomputed availability/fare for the gap leg so it passes as confirmed
-        for (const c of compositeCandidates) {
-          for (const leg of c.legs) {
-            if (leg.isGap && !leg.precomputed) {
-              const gapDist = leg.gapDetails?.distanceKm ?? 60;
-              leg.precomputed = {
-                availability: {
-                  key: "GAP",
-                  category: "AVAILABLE",
-                  count: null,
-                  rawStatus: "AVAILABLE",
-                  rawNums: "",
-                },
-                fare: Math.round(gapDist * 1.8),
-              };
-            }
-          }
-        }
-        const annotatedComposite = await annotateWithAvailability(compositeCandidates, date, travelClass, quota, { fareBudgetMs: 0 });
-        allAnnotated = [...allAnnotated, ...annotatedComposite];
-      }
-    } catch (err) {
-      console.error("Error stitching composite journeys:", err);
-    }
-  }
+  // Estimated gaps and mock services cannot become validated connections.
+  allAnnotated = allAnnotated.filter(
+    (j) => !j.legs.some((l) => l.isGap || l.source === "mock"),
+  );
 
   // Apply filters FIRST, then rank
-  params.onProgress?.({ step: 4, detail: "Ranking routes and preparing your results…" });
+  params.onProgress?.({
+    step: 4,
+    detail: "Ranking routes and preparing your results…",
+  });
   const frontendFilters = {
     sort: sort ?? "best",
     connections: connections ?? "any",
@@ -276,20 +316,45 @@ async function buildSearchResponseFromCandidateResult(
     maxDuration: maxDuration ?? null,
     transport: transport ?? "any",
   };
-  const filteredJourneys = applyFilters(allAnnotated, frontendFilters);
-  const ranked = rankJourneys(filteredJourneys);
+  const doorEvaluation = params.door
+    ? await evaluateDoorCandidates(
+        allAnnotated,
+        params.date,
+        params.door,
+        params.onProgress,
+      )
+    : null;
+  const filteredJourneys = applyFilters(
+    doorEvaluation?.journeys ?? allAnnotated,
+    frontendFilters,
+  );
+  const ranked = doorEvaluation
+    ? rankDoorJourneys(filteredJourneys, sort)
+    : rankJourneys(filteredJourneys);
 
   // Compute counts from filtered results for the narrative
-  const directCount = filteredJourneys.filter(j => j.connections === 0).length;
-  const viaHubCount = filteredJourneys.filter(j => j.connections === 1).length;
+  const directCount = filteredJourneys.filter(
+    (j) => j.connections === 0,
+  ).length;
+  const viaHubCount = filteredJourneys.filter(
+    (j) => j.connections === 1,
+  ).length;
   const structuralCount = allAnnotated.length; // Structurally feasible before availability check
   const availableCount = filteredJourneys.length; // After filtering and ranking
   const partialCount = annotatedPartial.length;
-  const viaTwoHubCount = filteredJourneys.filter(j => j.connections === 2).length;
-  const viaThreeHubCount = filteredJourneys.filter(j => j.connections === 3).length;
+  const viaTwoHubCount = filteredJourneys.filter(
+    (j) => j.connections === 2,
+  ).length;
+  const viaThreeHubCount = filteredJourneys.filter(
+    (j) => j.connections === 3,
+  ).length;
 
   // Compute filtered modesAvailable and candidatesByMode for the response
-  const filteredModeCounts: Record<Mode, number> = { train: 0, bus: 0, flight: 0 };
+  const filteredModeCounts: Record<Mode, number> = {
+    train: 0,
+    bus: 0,
+    flight: 0,
+  };
   for (const journey of filteredJourneys) {
     for (const leg of journey.legs) {
       const mode = leg.mode;
@@ -300,11 +365,13 @@ async function buildSearchResponseFromCandidateResult(
   const nonZeroFilteredModeCounts: Partial<Record<Mode, number>> = {};
   for (const mode in filteredModeCounts) {
     if (filteredModeCounts[mode as Mode] > 0) {
-      nonZeroFilteredModeCounts[mode as Mode] = filteredModeCounts[mode as Mode];
+      nonZeroFilteredModeCounts[mode as Mode] =
+        filteredModeCounts[mode as Mode];
     }
   }
-  const filteredModesAvailable: Mode[] = Object.keys(nonZeroFilteredModeCounts)
-    .map(mode => mode as Mode);
+  const filteredModesAvailable: Mode[] = Object.keys(
+    nonZeroFilteredModeCounts,
+  ).map((mode) => mode as Mode);
   const filteredCandidatesByMode: Partial<Record<Mode, number>> = {};
   for (const mode of filteredModesAvailable) {
     filteredCandidatesByMode[mode] = nonZeroFilteredModeCounts[mode];
@@ -318,7 +385,7 @@ async function buildSearchResponseFromCandidateResult(
     availableCount,
     partialCount,
     viaTwoHubCount,
-    viaThreeHubCount
+    viaThreeHubCount,
   );
 
   let pagedResults = ranked;
@@ -328,7 +395,11 @@ async function buildSearchResponseFromCandidateResult(
     const totalPages = Math.max(1, Math.ceil(total / pageSize));
     const safePage = Math.min(page, totalPages);
     const start = (safePage - 1) * pageSize;
-    pagedResults = { ...ranked, all: ranked.all.slice(start, start + pageSize) };
+    pagedResults = {
+      ...ranked,
+      all: ranked.all.slice(start, start + pageSize),
+      confirmedOnly: ranked.confirmedOnly.slice(0, 20),
+    };
     pagination = { page: safePage, pageSize, total, totalPages };
   }
 
@@ -389,6 +460,8 @@ async function buildSearchResponseFromCandidateResult(
     fullyConfirmedCount: annotated.filter((j) => j.fullyConfirmed).length,
     narrative,
     suggestion,
+    warnings: doorEvaluation?.warnings,
+    doorEvaluatedCount: doorEvaluation?.evaluated,
     results: pagedResults,
     mapOverview: buildMapOverview(ranked),
     pagination,
@@ -400,13 +473,23 @@ async function buildSearchResponseFromCandidateResult(
 export function parseCommonParams(searchParams: URLSearchParams) {
   const travelClass = searchParams.get("class") ?? "3A";
   const quota = searchParams.get("quota") ?? "GN";
-  const maxHubs = Math.min(100, Math.max(1, Number(searchParams.get("maxHubs") ?? "10") || 10));
+  const maxHubs = Math.min(
+    100,
+    Math.max(1, Number(searchParams.get("maxHubs") ?? "10") || 10),
+  );
   const legacyTwoHub = searchParams.get("twoHub") === "1";
-  const maxConnectionsRaw = Number(searchParams.get("maxConnections") ?? (legacyTwoHub ? "2" : "2"));
-  const maxConnections = ([1, 2, 3] as const).includes(maxConnectionsRaw as 1 | 2 | 3)
+  const maxConnectionsRaw = Number(
+    searchParams.get("maxConnections") ?? (legacyTwoHub ? "2" : "2"),
+  );
+  const maxConnections = ([1, 2, 3] as const).includes(
+    maxConnectionsRaw as 1 | 2 | 3,
+  )
     ? (maxConnectionsRaw as 1 | 2 | 3)
     : 2;
-  const pageSize = Math.min(50, Math.max(1, Number(searchParams.get("pageSize") ?? "10") || 10));
+  const pageSize = Math.min(
+    50,
+    Math.max(1, Number(searchParams.get("pageSize") ?? "10") || 10),
+  );
 
   // Which mode(s) the frontend wants this search to actually query. Comma
   // list, e.g. "train,bus". Omitted, empty, or explicitly "all" all mean
@@ -421,7 +504,9 @@ export function parseCommonParams(searchParams: URLSearchParams) {
       : modesRaw
           .split(",")
           .map((m) => m.trim())
-          .filter((m): m is Mode => m === "train" || m === "bus" || m === "flight");
+          .filter(
+            (m): m is Mode => m === "train" || m === "bus" || m === "flight",
+          );
 
   // Guard against a malformed `modes` value (e.g. "modes=foo") resolving to
   // an empty array, which would otherwise search nothing at all and look
@@ -430,12 +515,16 @@ export function parseCommonParams(searchParams: URLSearchParams) {
 
   // Parse filter parameters
   const sortRaw = searchParams.get("sort") ?? "best";
-  const sort = (["best", "cheapest", "fastest", "fewestChanges"] as const).includes(sortRaw as SortKey)
+  const sort = (
+    ["best", "cheapest", "fastest", "fewestChanges"] as const
+  ).includes(sortRaw as SortKey)
     ? (sortRaw as SortKey)
     : "best";
 
   const connectionsRaw = searchParams.get("connections") ?? "any";
-  const connections = (["any", "direct", "oneChange", "twoChanges", "threeChanges"] as const).includes(connectionsRaw as ConnectionFilter)
+  const connections = (
+    ["any", "direct", "oneChange", "twoChanges", "threeChanges"] as const
+  ).includes(connectionsRaw as ConnectionFilter)
     ? (connectionsRaw as ConnectionFilter)
     : "any";
 
@@ -443,23 +532,39 @@ export function parseCommonParams(searchParams: URLSearchParams) {
   const confirmedOnly = confirmedOnlyRaw === "true";
 
   const departureRaw = searchParams.get("departure") ?? "any";
-  const departure = (["any", "morning", "afternoon", "evening", "night"] as const).includes(departureRaw as DepartureWindow)
+  const departure = (
+    ["any", "morning", "afternoon", "evening", "night"] as const
+  ).includes(departureRaw as DepartureWindow)
     ? (departureRaw as DepartureWindow)
     : "any";
 
   const arrivalRaw = searchParams.get("arrival") ?? "any";
-  const arrival = (["any", "morning", "afternoon", "evening", "night"] as const).includes(arrivalRaw as DepartureWindow)
+  const arrival = (
+    ["any", "morning", "afternoon", "evening", "night"] as const
+  ).includes(arrivalRaw as DepartureWindow)
     ? (arrivalRaw as DepartureWindow)
     : "any";
 
   const maxFareRaw = searchParams.get("maxFare");
-  const maxFare = maxFareRaw !== null ? (maxFareRaw === "" ? null : Number(maxFareRaw)) : null;
+  const maxFare =
+    maxFareRaw !== null
+      ? maxFareRaw === ""
+        ? null
+        : Number(maxFareRaw)
+      : null;
 
   const maxDurationRaw = searchParams.get("maxDuration");
-  const maxDuration = maxDurationRaw !== null ? (maxDurationRaw === "" ? null : Number(maxDurationRaw)) : null;
+  const maxDuration =
+    maxDurationRaw !== null
+      ? maxDurationRaw === ""
+        ? null
+        : Number(maxDurationRaw)
+      : null;
 
   const transportRaw = searchParams.get("transport") ?? "any";
-  const transport = (["any", "train", "bus", "flight", "mixed"] as const).includes(transportRaw as TransportFilter)
+  const transport = (
+    ["any", "train", "bus", "flight", "mixed"] as const
+  ).includes(transportRaw as TransportFilter)
     ? (transportRaw as TransportFilter)
     : "any";
 

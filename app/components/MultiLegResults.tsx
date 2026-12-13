@@ -21,7 +21,6 @@ import {
 } from "./filters";
 import { rankJourneys } from "@/lib/score";
 import type { MultiSearchResponse, SearchResponse, TripLeg } from "../types";
-import { useFillHeight } from "@/lib/hooks/useFillHeight";
 import { useDebouncedArray } from "@/lib/hooks/useDebouncedValue";
 import { toSearchParams, fetchSearch, SearchParams } from "@/lib/query/search";
 import NoResultsState from "./Noresultsstate";
@@ -133,9 +132,10 @@ export default function MultiLegResults({
       prev.map((s, idx) => (idx === i ? { ...s, ...patch } : s)),
     );
   }
+  const singleTransport = legStates[0]?.filters.transport;
   useEffect(() => {
     if (legs.length !== 1) return;
-    const liveTransport = legStates[0]?.filters.transport;
+    const liveTransport = singleTransport;
     if (!liveTransport) return;
 
     const current = new URLSearchParams(routerSearchParams.toString());
@@ -149,13 +149,7 @@ export default function MultiLegResults({
 
     const qs = current.toString();
     router.replace(qs ? `${pathname}?${qs}` : pathname, { scroll: false });
-  }, [
-    legs.length,
-    legStates[0]?.filters.transport,
-    pathname,
-    router,
-    routerSearchParams,
-  ]);
+  }, [legs.length, singleTransport, pathname, router, routerSearchParams]);
 
   // Debounce only the two continuous slider filters (maxFare/maxDuration) —
   // every other filter (connections, transport, departure/arrival window,
@@ -180,6 +174,13 @@ export default function MultiLegResults({
     };
     return toSearchParams(
       {
+        door: doorPreferences
+          ? {
+              ...doorPreferences,
+              includeFirstMile: i === 0,
+              includeLastMile: i === legs.length - 1,
+            }
+          : undefined,
         from: leg.from,
         to: leg.to,
         date: leg.date,
@@ -241,6 +242,8 @@ export default function MultiLegResults({
       initialData: matchesInitialFetch(params, legs[i], initial.results[i])
         ? initial.results[i]
         : undefined,
+      staleTime: 60000,
+      refetchOnWindowFocus: false,
       // Keep the previous page's results on screen (instead of flashing to
       // a loading state) while a filter/page change is in flight.
       placeholderData: (prev: SearchResponse | undefined) => prev,
@@ -266,7 +269,12 @@ export default function MultiLegResults({
       />
 
       <LegPanel
-        doorPreferences={{ boardingBufferMin: 30, ...doorPreferences, includeFirstMile: activeIndex === 0, includeLastMile: activeIndex === legs.length - 1 }}
+        doorPreferences={{
+          boardingBufferMin: 30,
+          ...doorPreferences,
+          includeFirstMile: activeIndex === 0,
+          includeLastMile: activeIndex === legs.length - 1,
+        }}
         leg={legs[activeIndex]}
         data={activeData}
         loading={activeQuery.isFetching}
@@ -347,17 +355,6 @@ function LegPanel({
     [effectiveRanked],
   );
 
-  const listItems = useMemo(() => {
-    if (!effectiveRanked) return [];
-    if (page !== 1) return effectiveRanked.all;
-    const rest = effectiveRanked.all.filter(
-      (j) => j !== effectiveRanked.bestOverall,
-    );
-    return effectiveRanked.all.includes(effectiveRanked.bestOverall)
-      ? [effectiveRanked.bestOverall, ...rest]
-      : effectiveRanked.all;
-  }, [effectiveRanked, page]);
-
   const hasFilterableSet =
     effectiveRanked !== null &&
     (effectiveRanked.all.length > 1 ||
@@ -394,6 +391,13 @@ function LegPanel({
   }, [effectiveRanked, page]);
   return (
     <section>
+      {!!data.warnings?.length && (
+        <div className="mb-5 rounded-xl border border-amber-200 bg-amber-50/70 p-4 text-xs leading-5 text-amber-950">
+          {data.warnings.map((warning, i) => (
+            <p key={i}>{warning}</p>
+          ))}
+        </div>
+      )}
       {page === 1 && data.partial && data.partial.length > 0 && (
         <div id="partial-matches" className="mb-6 scroll-mt-24">
           <div className="mb-2.5 font-mono text-[11px] uppercase tracking-wider text-ink-muted">

@@ -1,0 +1,3 @@
+// Private itineraries and API responses are deliberately excluded from shared caches.
+self.addEventListener("push",event=>{let payload;try{payload=event.data.json();}catch{return;}event.waitUntil(self.registration.showNotification(payload.title||"Wayvaya",{body:payload.body||"Your journey has an update.",icon:"/favicon.ico",tag:"wayvaya-trip",data:{url:"/journey-planner"}}));});
+self.addEventListener("notificationclick",event=>{event.notification.close();event.waitUntil(clients.matchAll({type:"window",includeUncontrolled:true}).then(windows=>{const current=windows.find(w=>new URL(w.url).pathname==="/journey-planner");return current?current.focus():clients.openWindow("/journey-planner");}));});

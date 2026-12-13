@@ -1,6 +1,7 @@
 export type Mode = "train" | "bus" | "flight";
 
-export type AvlStatusCategory = "AVAILABLE" | "WAITLIST" | "RAC" | "NOT_AVAILABLE" | "REGRET" | "UNKNOWN";
+export type AvlStatusCategory =
+  "AVAILABLE" | "WAITLIST" | "RAC" | "NOT_AVAILABLE" | "REGRET" | "UNKNOWN";
 
 export interface AvlAvailability {
   key: string;
@@ -29,16 +30,20 @@ export interface AnnotatedLeg {
   departure: string;
   arrival: string;
   travelTime: string;
-  bookingUrl:string | null;
+  bookingUrl: string | null;
   runningDays: string;
   depAbsMin: number;
   arrAbsMin: number;
   /** "live" = real data. "mock" = placeholder bus/flight data until a real API is wired in. */
   source?: "live" | "mock";
+  boardingPoint?: import("@/lib/door-to-door/types").DoorPoint;
+  alightingPoint?: import("@/lib/door-to-door/types").DoorPoint;
   /** null for non-train legs — there's no erail key involved for bus/flight (mock or real). */
   avlKey: string | null;
   availability: AvlAvailability | null;
   fare: number | null;
+  fareSource?: "provider-table" | "batch-estimate" | "provider" | "unknown";
+  observedAt?: string;
   /** Coordinates for the boarding/alighting stations, when known server-side. Null means the frontend should fall back to live geocoding for that one stop. */
   fromGeo: StationCoord | null;
   toGeo: StationCoord | null;
@@ -79,6 +84,13 @@ export interface RouteStop {
 }
 
 export interface AnnotatedJourney {
+  searchId?: string;
+  journeyId?: string;
+  doorPlan?: import("@/lib/door-to-door/types").DoorPlan;
+  doorDurationMin?: number;
+  doorDeparture?: string;
+  doorArrival?: string;
+  connectionSupport?: "supported" | "estimated" | "incomplete" | "infeasible";
   legs: AnnotatedLeg[];
   hub?: string;
   hub2?: string;
@@ -96,7 +108,11 @@ export interface AnnotatedJourney {
   /** Ordered stop-by-stop map data for this journey — origin, every hub, destination — ready to plot. */
   routeStops: RouteStop[];
   /** Specialized alternate route type. */
-  extensionType?: "same_train_split" | "origin_extension" | "dest_extension" | "composite_gap";
+  extensionType?:
+    | "same_train_split"
+    | "origin_extension"
+    | "dest_extension"
+    | "composite_gap";
   /** Percentage of the total journey distance covered by confirmed transport (for composite struggle journeys). */
   coveragePercent?: number;
   /** True when the journey contains local transit / struggle gaps. */
@@ -143,7 +159,12 @@ export interface GraphStats {
   nodesDiscovered: number;
   edgesDiscovered: number;
   layers: number;
-  hubsExplored: { code: string; name: string; relevance: number; source?: string }[];
+  hubsExplored: {
+    code: string;
+    name: string;
+    relevance: number;
+    source?: string;
+  }[];
   dynamicHubsUsed?: boolean;
   twoHubUsed?: boolean;
   threeHubUsed?: boolean;
@@ -167,6 +188,9 @@ export interface PaginationMeta {
 }
 
 export interface SearchResponse {
+  searchId?: string;
+  warnings?: string[];
+  doorEvaluatedCount?: number;
   from: string;
   to: string;
   date: string;
@@ -187,7 +211,12 @@ export interface SearchResponse {
   candidatesByMode?: Partial<Record<Mode, number>>;
   graph?: GraphStats;
   maxConnections?: 1 | 2 | 3;
-  candidates?: { direct: number; oneConnection: number; twoConnection: number; threeConnection: number };
+  candidates?: {
+    direct: number;
+    oneConnection: number;
+    twoConnection: number;
+    threeConnection: number;
+  };
   fullyConfirmedCount?: number;
   narrative?: Narrative;
   suggestion?: ConnectionSuggestion | null;

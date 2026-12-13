@@ -2,6 +2,8 @@ import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
   poweredByHeader: false,
+  serverExternalPackages: ["pg", "bullmq", "ioredis", "web-push"],
+  distDir: process.env.WAYVAYA_BUILD_DIR || ".next",
   images: {
     remotePatterns: [
       { protocol: "https", hostname: "i.12go.co" },

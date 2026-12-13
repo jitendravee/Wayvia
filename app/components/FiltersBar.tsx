@@ -81,7 +81,7 @@ const CONNECTIONS_ALLOWED: { value: 1 | 2 | 3; label: string }[] = [
 ];
 
 const MAX_HUBS_MIN = 3;
-const MAX_HUBS_MAX = 60;
+const MAX_HUBS_MAX = 30;
 
 // filters.transport is a single-select TransportFilter ("any" | Mode |
 // "mixed"), not a multi-select list — this icon map is display-only, laid
@@ -176,10 +176,6 @@ function HubsSlider({
 }) {
   const [draft, setDraft] = useState(value);
 
-  useEffect(() => {
-    setDraft(value);
-  }, [value]);
-
   function commitIfChanged() {
     if (draft !== value) onCommit(draft);
   }
@@ -233,8 +229,8 @@ function MobileSheet({
 
   useEffect(() => {
     if (!open) {
-      setEntered(false);
-      return;
+      const reset=requestAnimationFrame(()=>setEntered(false));
+      return ()=>cancelAnimationFrame(reset);
     }
     const raf = requestAnimationFrame(() => setEntered(true));
     const prevOverflow = document.body.style.overflow;
@@ -586,7 +582,7 @@ export default function FiltersBar({
                 </div>
               </div>
 
-              <HubsSlider value={maxHubs} disabled={refining} onCommit={(next) => onRefine({ maxHubs: next })} />
+              <HubsSlider key={maxHubs} value={maxHubs} disabled={refining} onCommit={(next) => onRefine({ maxHubs: next })} />
             </div>
           </div>
         </FilterDropdown>
@@ -842,7 +838,7 @@ export default function FiltersBar({
         </SheetSection>
 
         <SheetSection label="Junctions to explore">
-          <HubsSlider value={maxHubs} disabled={refining} onCommit={(next) => onRefine({ maxHubs: next })} />
+          <HubsSlider key={maxHubs} value={maxHubs} disabled={refining} onCommit={(next) => onRefine({ maxHubs: next })} />
         </SheetSection>
       </MobileSheet>
     </>

@@ -1,7 +1,6 @@
 import type { Mode } from "../graph/types";
 import type { ModeProvider } from "./types";
 import { ixigoBusProvider } from "./ixigoBus";
-import { mockFlightProvider } from "./mockFlight";
 
 /**
  * Train isn't here — it's handled by lib/graph/discover.ts's own richer
@@ -14,7 +13,6 @@ import { mockFlightProvider } from "./mockFlight";
  */
 export const MODE_PROVIDERS: Partial<Record<Mode, ModeProvider>> = {
   bus: ixigoBusProvider,
-  flight: mockFlightProvider,
 };
 
-export const ALL_MODES: Mode[] = ["train", "bus", "flight"];
+export const ALL_MODES: Mode[] = ["train", "bus"];
