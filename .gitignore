@@ -1,4 +1,9 @@
 # dependencies
+/data/station-rag/raw/
+/data/station-rag/models/
+/data/station-rag/runtime/
+/data/station-rag/index.json.tmp
+/tmp/pdfs/
 /node_modules
 /.pnp
 .pnp.*

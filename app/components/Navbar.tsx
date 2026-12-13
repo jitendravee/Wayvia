@@ -49,6 +49,13 @@ const CATEGORIES: NavCategory[] = [
     label: "Plan & Routes",
     items: [
       {
+        href: "/station-guide",
+        label: "Station Guide",
+        icon: BookOpen,
+        isNew: true,
+        description: "Delhi pilot: document-backed metro access guidance",
+      },
+      {
         href: "/journey-planner",
         label: "Find a Way",
         icon: Compass,

@@ -1,0 +1,30 @@
+{
+  "entities": [
+    { "id": "new-delhi", "name": "New Delhi railway / metro interchange", "aliases": ["NDLS", "New Delhi", "Ajmeri Gate"] },
+    { "id": "delhi-airport", "name": "Delhi Airport terminals & metro", "aliases": ["DEL", "IGI", "Terminal 1", "Terminal 3"] }
+  ],
+  "sources": [
+    {
+      "id": "dmrc-accessibility", "title": "DMRC accessible station entrances and lifts", "publisher": "Delhi Metro Rail Corporation",
+      "url": "https://delhimetrorail.com/otherdocuments/Divyangjan%20Website-6-03-21.pdf",
+      "file": "dmrc-accessibility.pdf", "kind": "pdf", "historical": true,
+      "note": "Historical reference: filename indicates 2021; PDF metadata indicates 2019. Publication date is unconfirmed. Entrance access and lift operation must be reconfirmed with staff. Not a railway platform map.",
+      "sections": [
+        { "entityIds": ["new-delhi"], "page": 2, "start": " 46   New Delhi", "end": " 47   Patel Chowk" },
+        { "entityIds": ["new-delhi"], "page": 7, "start": "Main Entrance Ajmeri Gate", "end": "228 Shivaji Stadium" },
+        { "entityIds": ["delhi-airport"], "page": 7, "start": "Lift No.5", "end": "211 Shankar Vihar" },
+        { "entityIds": ["delhi-airport"], "page": 7, "start": "231 Airport", "end": "" }
+      ]
+    },
+    {
+      "id": "dial-metro", "title": "Metro to and from Delhi Airport", "publisher": "Delhi International Airport Limited",
+      "url": "https://www.newdelhiairport.in/to-and-from-airport/metro/",
+      "file": "delhi-airport-metro.html", "kind": "html", "historical": false,
+      "note": "Downloaded operator webpage; publication date unknown. Descriptive guidance only. Published times and frequencies are not live departures. Confirm current services with the operator.",
+      "sections": [
+        { "entityIds": ["new-delhi", "delhi-airport"], "start": "Airport Express Line (Orange Line)", "end": "Terminal 2 is" },
+        { "entityIds": ["delhi-airport"], "start": "The Magenta Line of Delhi Metro", "end": "Metro - To/From Terminal 1" }
+      ]
+    }
+  ]
+}
