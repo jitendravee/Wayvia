@@ -16,6 +16,7 @@ import {
 } from "../components/filters";
 import { SearchResponse, MultiSearchResponse, TripLeg } from "../types";
 import { todayIso } from "@/lib/date";
+import { readSearchStream, SearchStreamError } from "@/lib/journey/searchStream";
 const PAGE_SIZE = 10;
 
 export function PageInner() {
@@ -104,108 +105,37 @@ export function PageInner() {
       params.set("transport", activeTransport);
     }
 
+    const deadline = setTimeout(() => abortController.abort(new DOMException("Search timed out", "TimeoutError")), 90000);
     try {
-      let receivedComplete = false;
-
-      // Try streaming endpoint for realtime status updates
+      let result: SearchResponse | null = null;
       try {
-        const res = await fetch(`/api/search/stream?${params}`, {
-          signal: abortController.signal,
+        const response = await fetch(`/api/search/stream?${params}`, { signal: abortController.signal });
+        result = await readSearchStream(response, (step, detail) => {
+          if (!abortController.signal.aborted) setProgressState({ step, liveDetail: detail });
         });
-        if (res.ok && res.body) {
-          const reader = res.body.getReader();
-          const decoder = new TextDecoder();
-          let buffer = "";
-
-          while (true) {
-            if (abortController.signal.aborted) return;
-            const { value, done } = await reader.read();
-            if (done) break;
-            buffer += decoder.decode(value, { stream: true });
-
-            const parts = buffer.split("\n\n");
-            buffer = parts.pop() ?? "";
-
-            for (const part of parts) {
-              if (abortController.signal.aborted) return;
-              const line = part.trim();
-              if (line.startsWith("data:")) {
-                try {
-                  const data = JSON.parse(line.slice(5).trim());
-                  if (data.error) {
-                    throw new Error(data.error);
-                  }
-                  if (data.complete && data.result) {
-                    receivedComplete = true;
-                    setProgressState({
-                      step: 4,
-                      liveDetail: "Finalizing and ranking best combinations...",
-                    });
-                    // Brief fluid pause so user perceives the completed state
-                    await new Promise((r) => setTimeout(r, 350));
-                    if (abortController.signal.aborted) return;
-                    setTripData({
-                      legs: [
-                        {
-                          from: effective.from,
-                          to: effective.to,
-                          date: effective.date,
-                        },
-                      ],
-                      results: [data.result],
-                    });
-                    setTripVersion((v) => v + 1);
-                    setLoading(false);
-                    return;
-                  } else if (typeof data.step === "number") {
-                    setProgressState({
-                      step: data.step,
-                      liveDetail: data.detail,
-                      hubs: data.hubs,
-                    });
-                  }
-                } catch {
-                  // ignore malformed JSON chunk
-                }
-              }
-            }
-          }
-        }
-      } catch (streamErr) {
-        if (abortController.signal.aborted) return;
-        console.warn(
-          "Streaming search failed, falling back to standard API:",
-          streamErr,
-        );
+      } catch (streamError) {
+        // A terminal server error must be shown, not swallowed or retried as a second full search.
+        if (abortController.signal.aborted || streamError instanceof SearchStreamError) throw streamError;
+        console.warn("Search stream interrupted; trying standard search:", streamError);
       }
-
-      if (abortController.signal.aborted) return;
-
-      if (!receivedComplete) {
-        const fallbackRes = await fetch(`/api/search?${params}`, {
-          signal: abortController.signal,
-        });
-        const json: SearchResponse = await fallbackRes.json();
-        if (abortController.signal.aborted) return;
-        if (!fallbackRes.ok)
-          throw new Error(
-            json.error || `Request failed (${fallbackRes.status})`,
-          );
-        setTripData({
-          legs: [
-            { from: effective.from, to: effective.to, date: effective.date },
-          ],
-          results: [json],
-        });
-        setTripVersion((v) => v + 1);
-        setLoading(false);
+      if (!result) {
+        const response = await fetch(`/api/search?${params}`, { signal: abortController.signal });
+        result = await response.json();
+        if (!response.ok) throw new Error(result?.error || `Search failed (${response.status})`);
       }
+      if (abortController.signal.aborted || activeSearchAbortRef.current !== abortController) return;
+      if (!result) throw new Error("Search returned no response. Please try again.");
+      setTripData({ legs: [{ from: effective.from, to: effective.to, date: effective.date }], results: [result] });
+      setTripVersion((v) => v + 1);
     } catch (err: unknown) {
-      if (err instanceof DOMException && err.name === "AbortError") {
-        return;
-      }
-      setError(err instanceof Error ? err.message : "Unknown error");
-      setLoading(false);
+      if (activeSearchAbortRef.current !== abortController) return;
+      if (abortController.signal.aborted && abortController.signal.reason?.name !== "TimeoutError") return;
+      setError(abortController.signal.reason?.name === "TimeoutError"
+        ? "Search took too long. Please try fewer connections or retry."
+        : err instanceof Error ? err.message : "Search failed. Please try again.");
+    } finally {
+      clearTimeout(deadline);
+      if (activeSearchAbortRef.current === abortController) setLoading(false);
     }
   }
 

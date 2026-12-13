@@ -17,7 +17,7 @@ function ua() {
 
 export async function getTrain(trainNo: string): Promise<ParsedResult<CheckTrainResult | string> | undefined> {
   const url = `https://erail.in/rail/getTrains.aspx?TrainNo=${trainNo}&DataSource=0&Language=0&Cache=true`;
-  const res = await fetch(url, { headers: { "User-Agent": ua() } });
+  const res = await fetch(url, { headers: { "User-Agent": ua() }, signal: AbortSignal.timeout(8000) });
   const text = await res.text();
   return prettify.CheckTrain(text);
 }
@@ -27,7 +27,7 @@ export async function betweenStations(
   to: string
 ): Promise<ParsedResult<BetweenStationEntry[] | string> | undefined> {
   const url = `https://erail.in/rail/getTrains.aspx?Station_From=${from}&Station_To=${to}&DataSource=0&Language=0&Cache=true`;
-  const res = await fetch(url, { headers: { "User-Agent": ua() } });
+  const res = await fetch(url, { headers: { "User-Agent": ua() }, signal: AbortSignal.timeout(8000) });
   const text = await res.text();
   return prettify.BetweenStation(text);
 }
@@ -54,14 +54,14 @@ export async function getTrainsOnDate(
 
 export async function getRoute(trainNo: string): Promise<ParsedResult<RouteStop[]> | ParsedResult<string> | undefined> {
   const infoUrl = `https://erail.in/rail/getTrains.aspx?TrainNo=${trainNo}&DataSource=0&Language=0&Cache=true`;
-  const infoRes = await fetch(infoUrl, { headers: { "User-Agent": ua() } });
+  const infoRes = await fetch(infoUrl, { headers: { "User-Agent": ua() }, signal: AbortSignal.timeout(8000) });
   const infoText = await infoRes.text();
   const info = prettify.CheckTrain(infoText);
   if (!info || !info.success) return info as ParsedResult<string> | undefined;
 
   const trainId = (info.data as CheckTrainResult).train_id;
   const routeUrl = `https://erail.in/data.aspx?Action=TRAINROUTE&Password=2012&Data1=${trainId}&Data2=0&Cache=true`;
-  const routeRes = await fetch(routeUrl, { headers: { "User-Agent": ua() } });
+  const routeRes = await fetch(routeUrl, { headers: { "User-Agent": ua() }, signal: AbortSignal.timeout(8000) });
   const routeText = await routeRes.text();
   return prettify.GetRoute(routeText);
 }

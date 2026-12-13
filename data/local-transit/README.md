@@ -43,4 +43,6 @@ Online requests are serialized, spaced at least 1.1 seconds apart and capped at 
 
 `npm run rag:test` includes door-to-door timing, bus-to-train transfer rejection, missing-stop handling, overnight service days, calendar exceptions, placeholder exclusion, date validation and source retrieval checks.
 
+The city-to-city pipeline also has completion safeguards: ranking selects four distinct alternatives with a linear scan rather than deduplicating the entire candidate set quadratically. Optional fare-page lookup uses at most 20 new requests and a six-second total budget, with three-second individual timeouts; cached fares remain usable and missing fares keep the existing batch-estimate/unknown fallback. Routes are not removed to enforce this fare budget. Availability requests have a 15-second timeout. Streaming progress reflects actual stages, server errors reach the UI, and server/client deadlines prevent indefinite loaders. Regression coverage includes 130,000 ranking candidates and 1,035 available fare legs.
+
 API: `POST /api/journey/details` takes a date, the actual intercity legs, `preferences` (selected origin/destination coordinates and `boardingBufferMin`), and optional per-card stop overrides keyed `0-from`, `0-to`, etc. Results are private/no-store. No private addresses are added to the existing city-to-city search cache.

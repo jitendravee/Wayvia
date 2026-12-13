@@ -40,6 +40,7 @@ export async function ixigoAutocomplete(query: string): Promise<IxigoAutocomplet
   if (!q) return [];
   try {
     const res = await fetch(`${AUTOCOMPLETE_URL}?s=${encodeURIComponent(q)}`, {
+      signal: AbortSignal.timeout(5000),
       headers: IXIGO_HEADERS,
       // This is reference data (city ids barely ever change) — worth a short
       // cache at the fetch layer on top of the in-memory cache in
@@ -68,6 +69,7 @@ export async function ixigoGetBusList(body: Record<string, unknown>): Promise<Ix
   }
 
   const res = await fetch(BUS_LIST_URL, {
+    signal: AbortSignal.timeout(8000),
     method: "POST",
     headers: IXIGO_HEADERS,
     body: JSON.stringify(body),

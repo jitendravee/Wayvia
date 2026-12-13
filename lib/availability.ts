@@ -101,9 +101,9 @@ export function buildRouteStops(legs: (Leg | AnnotatedLeg)[]): RouteStop[] {
  * for legs whose availability came back AVAILABLE — a leg with no seats is
  * getting excluded from `fullyConfirmed` results anyway (see
  * runJourneySearch's `availableOnly` filter), so its fare is never shown
- * and isn't worth an extra request for. In practice this cuts the fare
- * fetch down to a small handful of legs even when there are thousands of
- * candidates, since most legs on most candidates aren't AVAILABLE.
+ * and isn't worth an extra request for. Available-leg counts can still be
+ * large, so dedicated fare-page enrichment is bounded by a shared time and
+ * request budget rather than making results wait for every fare page.
  *
  * The older approach of pulling a fare out of getvalue's own "_f" response
  * is kept ONLY as a fallback for whatever AVAILABLE leg the fare page
@@ -119,7 +119,8 @@ export async function annotateWithAvailability(
   candidates: JourneyCandidate[],
   date: string, // 'YYYY-MM-DD'
   travelClass: string,
-  quota: string = "GN"
+  quota: string = "GN",
+  options: { onFares?: (count: number) => void; fareBudgetMs?: number } = {}
 ): Promise<AnnotatedJourney[]> {
   const avlDate = toAvlDate(date);
 
@@ -148,7 +149,8 @@ export async function annotateWithAvailability(
     if (availability.get(key)?.category === "AVAILABLE") availableLegs.push(leg);
   }
 
-  const fareTables = await fetchTrainFares(availableLegs);
+  options.onFares?.(availableLegs.length);
+  const fareTables = await fetchTrainFares(availableLegs, 5, { budgetMs: options.fareBudgetMs });
 
   return candidates.map((c) => {
     const legs: AnnotatedLeg[] = c.legs.map((leg) => {

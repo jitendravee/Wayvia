@@ -165,10 +165,10 @@ export async function fetchAvailability(keys: string[]): Promise<AvlParsedRespon
   console.log("[ERAIL API] Method:", init.method);
   console.log("[ERAIL API] Keys:", keys.length);
   console.log("[ERAIL API] Requests in this call: 1");
-  console.log("[ERAIL API] Keys:", keys);
+  console.log("[ERAIL API] Sample keys:", keys.slice(0, 3));
 
   const start = Date.now();
-  const res = await fetch(url, init);
+  const res = await fetch(url, { ...init, signal: AbortSignal.timeout(15000) });
   const rawText = await res.text();
 
   console.log("[ERAIL API] Status:", res.status);

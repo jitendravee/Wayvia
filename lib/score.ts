@@ -38,8 +38,9 @@ export function rankJourneys(journeys: AnnotatedJourney[]): RankedResults | null
   const easiest = [...journeys].sort((a, b) => a.connections - b.connections)[0];
   const cheapest = withFare.length > 0 ? [...withFare].sort((a, b) => (a.totalFare ?? 0) - (b.totalFare ?? 0))[0] : null;
 
-  const maxDuration = Math.max(...journeys.map((j) => j.totalDurationMin));
-  const maxFare = withFare.length > 0 ? Math.max(...withFare.map((j) => j.totalFare ?? 0)) : 1;
+  // Large searches exceed argument limits when spreading 100k+ candidates into Math.max.
+  const maxDuration = journeys.reduce((max, j) => Math.max(max, j.totalDurationMin), -Infinity);
+  const maxFare = withFare.length > 0 ? withFare.reduce((max, j) => Math.max(max, j.totalFare ?? 0), -Infinity) : 1;
 
   function balancedScore(j: AnnotatedJourney): number {
     const durationScore = j.totalDurationMin / maxDuration;
@@ -63,10 +64,17 @@ export function rankJourneys(journeys: AnnotatedJourney[]): RankedResults | null
 
   // Alternatives: anything meaningfully different from bestOverall - cheaper,
   // fewer connections while still confirmed, or a backup when bestOverall isn't confirmed.
-  const alternatives = allSorted
-    .filter((j) => j !== bestOverall)
-    .filter((j, idx, arr) => arr.findIndex((x) => sameJourney(x, j)) === idx)
-    .slice(0, 4);
+  const alternatives: AnnotatedJourney[] = [];
+  const seen = new Set<string>();
+  for (const journey of allSorted) {
+    if (journey === bestOverall) continue;
+    // Preserve the original equality rule: same ordered service numbers.
+    const key = JSON.stringify(journey.legs.map((leg) => leg.trainNo));
+    if (seen.has(key)) continue;
+    seen.add(key);
+    alternatives.push(journey);
+    if (alternatives.length === 4) break;
+  }
 
   return {
     bestOverall,
@@ -78,11 +86,6 @@ export function rankJourneys(journeys: AnnotatedJourney[]): RankedResults | null
     all: allSorted,
     alternatives,
   };
-}
-
-function sameJourney(a: AnnotatedJourney, b: AnnotatedJourney): boolean {
-  if (a.legs.length !== b.legs.length) return false;
-  return a.legs.every((leg, i) => leg.trainNo === b.legs[i].trainNo);
 }
 
 /**

@@ -30,6 +30,7 @@ const searchCache = createSearchCache({
 const inflightPromises = new Map<string, Promise<CandidateGenerationResult>>();
 
 export interface JourneySearchParams {
+  onProgress?: (progress: { step: number; detail: string }) => void;
   from: string;
   to: string;
   date: string; // 'YYYY-MM-DD'
@@ -69,6 +70,7 @@ export interface JourneySearchParams {
  * applied after retrieving the cached candidate set.
  */
 export async function runJourneySearch(params: JourneySearchParams): Promise<SearchResponse> {
+  params.onProgress?.({ step: 1, detail: "Discovering direct services and connecting routes…" });
   const { from, to, date, travelClass, quota, maxHubs, maxConnections, page, pageSize, modes, sort, connections, confirmedOnly, departure, arrival, maxFare, maxDuration, transport } = params;
 
   // --- 1. Resolve place queries to get stable place IDs for caching ---
@@ -221,8 +223,9 @@ async function buildSearchResponseFromCandidateResult(
   }
 
   // Annotate with availability (this step is not cached because it depends on travelClass, quota, date)
+  params.onProgress?.({ step: 2, detail: `Checking seat availability across ${allCandidates.length} candidate journeys…` });
   const [annotated, annotatedPartial] = await Promise.all([
-    annotateWithAvailability(allCandidates, date, travelClass, quota),
+    annotateWithAvailability(allCandidates, date, travelClass, quota, { onFares: (count) => params.onProgress?.({ step: 3, detail: `Availability received. Checking fares for ${count} available legs, with a 6-second fare lookup limit…` }) }),
     annotatePartialCoverage(partial, date, travelClass, quota),
   ]);
 
@@ -253,7 +256,7 @@ async function buildSearchResponseFromCandidateResult(
             }
           }
         }
-        const annotatedComposite = await annotateWithAvailability(compositeCandidates, date, travelClass, quota);
+        const annotatedComposite = await annotateWithAvailability(compositeCandidates, date, travelClass, quota, { fareBudgetMs: 0 });
         allAnnotated = [...allAnnotated, ...annotatedComposite];
       }
     } catch (err) {
@@ -262,6 +265,7 @@ async function buildSearchResponseFromCandidateResult(
   }
 
   // Apply filters FIRST, then rank
+  params.onProgress?.({ step: 4, detail: "Ranking routes and preparing your results…" });
   const frontendFilters = {
     sort: sort ?? "best",
     connections: connections ?? "any",
