@@ -18,8 +18,11 @@ import ModeSelector from "./ModeSelector";
 import { useResolvedPlace } from '@/lib/query/resolvedPlace';
 import { useDebouncedValue } from "@/lib/hooks/useDebouncedValue";
 import { FilterState } from "./filters";
+import DoorPointInput from "./DoorPointInput";
+import type { DoorPreferences } from "@/lib/door-to-door/types";
 
 export interface SearchFormValues {
+  door?: DoorPreferences;
   from: string;
   to: string;
   date: string;
@@ -95,13 +98,14 @@ export default function SearchForm({
   // Tracks the last from/to WE sent up via onChange, so the sync effect
   // below can tell "the parent just echoed back what I typed" apart from
   // a genuine external change (URL params, a saved search loading, etc).
-  const lastSentRef = useRef({ from: values.from, to: values.to });
+  const lastSentRef = useRef({ from: values.from, to: values.to, date: values.date });
 
   useEffect(() => {
     const externalFrom = values.from !== lastSentRef.current.from;
     const externalTo = values.to !== lastSentRef.current.to;
-    if (!externalFrom && !externalTo) return; // our own change echoing back — ignore
-    lastSentRef.current = { from: values.from, to: values.to };
+    const externalDate = values.date !== lastSentRef.current.date;
+    if (!externalFrom && !externalTo && !externalDate) return; // our own change echoing back — ignore
+    lastSentRef.current = { from: values.from, to: values.to, date: values.date };
     setOrigin(values.from);
     setStops([
       { id: "base", to: values.to, date: values.date },
@@ -134,7 +138,7 @@ export default function SearchForm({
     // The first stop holds the main destination and date.
     const first = newStops[0];
     const rest = newStops.slice(1);
-    lastSentRef.current = { ...lastSentRef.current, to: first.to };
+    lastSentRef.current = { ...lastSentRef.current, to: first.to, date: first.date };
     onChange({
       ...values,
       to: first.to,
@@ -162,7 +166,7 @@ export default function SearchForm({
       next[0] = { ...next[0], to: newTo };
       return next;
     });
-    lastSentRef.current = { from: newOrigin, to: newTo };
+    lastSentRef.current = { from: newOrigin, to: newTo, date: values.date };
     onChange({
       ...values,
       from: newOrigin,
@@ -274,6 +278,16 @@ export default function SearchForm({
               : "Pick two different stations to search."}
           </p>
         )}
+      </div>
+      <div className="border-t border-teal-100 bg-teal-50/40 px-4 py-4 sm:px-5">
+        <h2 className="text-sm font-semibold text-teal-950">Plan from your door to your destination</h2>
+        <p className="mt-1 text-xs leading-5 text-slate-600">Optional: select both exact places to add local travel to every result card. Search a place, then choose its matching location. These addresses stay out of shared journey links.</p>
+        <div className="mt-3 grid gap-4 md:grid-cols-2">
+          <DoorPointInput label="Start at your door / landmark" currentLocation disabled={loading} value={values.door?.origin} onChange={(origin) => onChange({ ...values, door: { boardingBufferMin: 30, ...values.door, origin } })} />
+          <DoorPointInput label="End at your exact destination" disabled={loading} value={values.door?.destination} onChange={(destination) => onChange({ ...values, door: { boardingBufferMin: 30, ...values.door, destination } })} />
+        </div>
+        <label className="mt-3 flex flex-wrap items-center gap-2 text-xs text-slate-700">Allow before each boarding<select aria-label="Boarding allowance" disabled={loading} value={values.door?.boardingBufferMin ?? 30} onChange={(e) => onChange({ ...values, door: { ...values.door, boardingBufferMin: Number(e.target.value) } })} className="rounded-lg border border-slate-300 bg-white px-2 py-1">{[15, 30, 45, 60, 90, 120].map((min) => <option key={min} value={min}>{min} minutes</option>)}</select></label>
+        <p className="mt-2 text-[11px] text-slate-500">Free prototype services: Photon place search and Transitous / OpenStreetMap routing. Selected coordinates are sent to the router. Coverage and predictions vary by city.</p>
       </div>
     </form>
   );

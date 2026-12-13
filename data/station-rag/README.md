@@ -1,7 +1,6 @@
 # Local station knowledge pilot
 
-Branch: `feat/local-station-rag`. Open `/station-guide` (also in Plan & Routes).
-New Delhi journey cards link here when a leg uses NDLS.
+Branch: `feat/local-station-rag`. Access notes now appear automatically **inside journey planner result cards**; `/station-guide` redirects to the planner. See [door-to-door setup](../local-transit/README.md) for exact-place inputs, local routes, transfer checks and current coverage. The ingestion and model commands below still apply to the document index.
 
 ## Run
 
@@ -11,7 +10,7 @@ database, or model download is required for **keyword retrieval and source excer
 
 ```sh
 npm run dev -- --port 3015
-# http://localhost:3015/station-guide
+# http://localhost:3015/journey-planner
 npm run rag:test
 ```
 
@@ -107,13 +106,16 @@ and review before adding them; this pilot does not infer topology from drawings.
   potentially stale platform data for directions. An upstream outage is shown as
   unavailable, never replaced with generated train information.
 
-## Scope and next step
+## Knowledge module scope
 
-This is a local, source-backed access-information pilot, not full door-to-door routing.
-It does not have live metro/bus feeds, a street routing provider, validated indoor
-path graphs, automatic polling/replanning, PDF uploads, or booking. The selected
-entity and question are not persisted. API body limits and local model timeouts are
-enforced. No change to existing city-to-city discovery or ranking is required.
+This module supplies document evidence inside journey cards through the door-to-door
+service. That service now adds street routes, local Delhi bus schedules and connection
+checks; see the linked setup guide above. Per-card access notes use exact-entity keyword
+retrieval over the indexed evidence, avoiding a separate model call per station on every
+search. The legacy question API can still use Ollama embeddings and evidence selection.
+Neither module infers operational platforms, current lift status or indoor path graphs.
+Live bus/metro feeds, automatic disruption replanning, PDF uploads and booking remain
+outside this implementation. The existing city-to-city ranking is unchanged.
 
 Before widening coverage, obtain current station documents and authorized operator
 feeds, add verified entrance coordinates/path edges, and feed their traversal times

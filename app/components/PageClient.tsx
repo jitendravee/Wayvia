@@ -409,6 +409,7 @@ export function PageInner() {
           maxConnections={form.maxConnections}
           pageSize={PAGE_SIZE}
           initialTransport={initialTransport}
+          doorPreferences={form.door}
         />
       )}
       <p className="mt-10 border-t border-border pt-5 text-[12px] leading-relaxed text-ink-dim">

@@ -2,6 +2,9 @@
 /data/station-rag/raw/
 /data/station-rag/models/
 /data/station-rag/runtime/
+/data/local-transit/raw/
+/data/local-transit/*.gz
+/data/local-transit/*.tmp
 /data/station-rag/index.json.tmp
 /tmp/pdfs/
 /node_modules

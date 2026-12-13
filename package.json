@@ -10,7 +10,8 @@
     "rag:ingest": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/station-rag/ingest.mjs",
     "rag:embed": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/station-rag/ingest.mjs --embed",
     "rag:test": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test scripts/station-rag/*.test.mjs",
-    "rag:serve": "node scripts/station-rag/serve.mjs"
+    "rag:serve": "node scripts/station-rag/serve.mjs",
+    "transit:ingest": "python3 scripts/local-transit/ingest.py"
   },
   "dependencies": {
     "@tailwindcss/postcss": "^4.3.3",

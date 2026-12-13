@@ -18,6 +18,8 @@ import { ChevronDownIcon, ClockIcon, JunctionIcon, WalletIcon } from "./Icons";
 import JourneyShareButton from "./JourneyShareButton";
 import { getStationCityName, getCrossStationTransfer } from "@/lib/geo";
 import { getLegBookingOptions } from "@/lib/bookingLinks";
+import JourneyDoorDetails from "./JourneyDoorDetails";
+import type { DoorPreferences } from "@/lib/door-to-door/types";
 
 const RouteMap = dynamic(() => import("./RouteMap"), {
   ssr: false,
@@ -466,6 +468,7 @@ export function SegmentCard({
 /* ------------------------------------------------------------------ */
 
 export default function JourneyCard({
+  doorPreferences,
   journey,
   tag,
   rank,
@@ -474,6 +477,7 @@ export default function JourneyCard({
   onMouseLeave,
   searchDate,
 }: {
+  doorPreferences?: DoorPreferences;
   journey: AnnotatedJourney;
   tag?: string;
   /** Optional 1-based position in the results list — renders the numbered badge from the reference design. Pass `rank={i + 1}` from wherever this is mapped over a list. */
@@ -795,11 +799,7 @@ export default function JourneyCard({
             </div>
 
             {/* WhatsApp Itinerary Generator Banner */}
-            {journey.legs.some((leg) => [leg.from, leg.to].some((code) => code.toUpperCase() === "NDLS")) && (
-              <a href="/station-guide?entity=new-delhi" className="mt-3 block rounded-xl border border-teal-200 bg-teal-50 p-3 text-sm text-teal-900 hover:underline">
-                Changing at New Delhi? Read metro access and entrance guidance with source citations →
-              </a>
-            )}
+            {searchDate && <JourneyDoorDetails key={JSON.stringify([searchDate, journey.legs.map((l) => [l.mode, l.trainNo, l.from, l.to, l.depAbsMin, l.arrAbsMin])])} journey={journey} date={searchDate} preferences={doorPreferences} />}
             <div className="mt-3.5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-500/25 bg-gradient-to-r from-emerald-50/80 via-white to-emerald-50/40 p-3 shadow-2xs">
               <div className="flex items-center gap-2.5">
                 <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-600 text-white shadow-xs">

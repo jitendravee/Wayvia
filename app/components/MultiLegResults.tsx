@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useQueries } from "@tanstack/react-query";
 import { List, MapPinned } from "lucide-react";
 import JourneyCard from "./JourneyCard";
+import type { DoorPreferences } from "@/lib/door-to-door/types";
 import OverviewMap from "./OverviewMap";
 import PartialMatchCard from "./PartialMatchCard";
 import FiltersBar from "./FiltersBar";
@@ -27,6 +28,7 @@ import NoResultsState from "./Noresultsstate";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 
 interface Props {
+  doorPreferences?: DoorPreferences;
   initial: MultiSearchResponse;
   maxHubs: number;
   maxConnections: 1 | 2 | 3;
@@ -83,6 +85,7 @@ interface RefineOpts {
  * lose a leg's filters/page or refetch unnecessarily.
  */
 export default function MultiLegResults({
+  doorPreferences,
   initial,
   maxHubs,
   maxConnections,
@@ -263,6 +266,7 @@ export default function MultiLegResults({
       />
 
       <LegPanel
+        doorPreferences={{ boardingBufferMin: 30, ...doorPreferences, includeFirstMile: activeIndex === 0, includeLastMile: activeIndex === legs.length - 1 }}
         leg={legs[activeIndex]}
         data={activeData}
         loading={activeQuery.isFetching}
@@ -294,6 +298,7 @@ export default function MultiLegResults({
   );
 }
 function LegPanel({
+  doorPreferences,
   leg,
   data,
   loading,
@@ -303,6 +308,7 @@ function LegPanel({
   onRefine,
   onPageChange,
 }: {
+  doorPreferences?: DoorPreferences;
   leg: TripLeg;
   data: SearchResponse;
   loading: boolean;
@@ -502,6 +508,7 @@ function LegPanel({
               <div className="space-y-3">
                 {displayList.map(({ journey, tag }, i) => (
                   <JourneyCard
+                    doorPreferences={doorPreferences}
                     key={i}
                     journey={journey}
                     tag={tag}
