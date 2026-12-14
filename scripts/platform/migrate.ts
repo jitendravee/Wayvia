@@ -2,6 +2,10 @@ import nextEnv from "@next/env";
 const { loadEnvConfig } = nextEnv;
 import { database } from "../../lib/platform/store";
 loadEnvConfig(process.cwd());
+// Neon recommends its direct endpoint for schema changes; runtime queries
+// continue to use the pooled DATABASE_URL in the web app and workers.
+if (process.env.DATABASE_DIRECT_URL)
+  process.env.DATABASE_URL = process.env.DATABASE_DIRECT_URL;
 const db = database();
 if (!db) throw new Error("Set DATABASE_URL before migrating");
 await db.query(`

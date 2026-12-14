@@ -1,11 +1,15 @@
 import { Queue } from "bullmq";
 export function redisConnection() {
   const url = new URL(process.env.REDIS_URL || "redis://127.0.0.1:6379");
+  if (url.protocol !== "redis:" && url.protocol !== "rediss:")
+    throw new Error(
+      "REDIS_URL must use redis:// or rediss:// (TCP), not a REST URL.",
+    );
   return {
     host: url.hostname,
     port: Number(url.port || 6379),
-    username: url.username || undefined,
-    password: url.password || undefined,
+    username: decodeURIComponent(url.username) || undefined,
+    password: decodeURIComponent(url.password) || undefined,
     db: Number(url.pathname.slice(1) || 0),
     ...(url.protocol === "rediss:" ? { tls: {} } : {}),
     maxRetriesPerRequest: null,
