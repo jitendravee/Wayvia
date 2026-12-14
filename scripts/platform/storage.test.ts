@@ -162,3 +162,62 @@ test("a queued worker can resume a persisted search left running after a restart
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+import { failInterruptedSearch } from "../../lib/platform/searches";
+test("an interrupted search is marked failed without overwriting a completed search or another owner", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "wayvaya-interrupted-")),
+    oldDir = process.env.WAYVAYA_DATA_DIR,
+    oldDB = process.env.DATABASE_URL;
+  process.env.WAYVAYA_DATA_DIR = dir;
+  delete process.env.DATABASE_URL;
+  try {
+    const input = {
+      from: "A",
+      to: "B",
+      date: "2026-12-22",
+      travelClass: "3A",
+      quota: "GN",
+      maxHubs: 6,
+      maxConnections: 1 as const,
+      page: 1,
+      pageSize: 10,
+      modes: ["train" as const],
+    };
+    const running = await putRecord(
+      newRecord<SearchJob>("search", "owner", {
+        status: "running",
+        input,
+        events: [],
+      }),
+    );
+    await failInterruptedSearch(running.id, "someone-else", "Wrong owner");
+    assert.equal(
+      (await readRecord<SearchJob>(running.id, "owner"))?.value.status,
+      "running",
+    );
+    await failInterruptedSearch(running.id, "owner", "Worker stopped");
+    assert.equal(
+      (await readRecord<SearchJob>(running.id, "owner"))?.value.error,
+      "Worker stopped",
+    );
+    const complete = await putRecord(
+      newRecord<SearchJob>("search", "owner", {
+        status: "complete",
+        input,
+        events: [],
+        result: { from: "A", to: "B", date: input.date, results: null },
+      }),
+    );
+    await failInterruptedSearch(complete.id, "owner", "Late timeout");
+    assert.equal(
+      (await readRecord<SearchJob>(complete.id, "owner"))?.value.status,
+      "complete",
+    );
+  } finally {
+    if (oldDB === undefined) delete process.env.DATABASE_URL;
+    else process.env.DATABASE_URL = oldDB;
+    if (oldDir === undefined) delete process.env.WAYVAYA_DATA_DIR;
+    else process.env.WAYVAYA_DATA_DIR = oldDir;
+    await rm(dir, { recursive: true, force: true });
+  }
+});

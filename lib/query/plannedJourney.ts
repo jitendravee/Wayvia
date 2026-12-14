@@ -41,7 +41,8 @@ export async function plannedJourney(
     if (signal?.aborted || error instanceof SearchStreamError) throw error;
   }
   // Reconnect to the same durable search rather than starting a second provider fan-out.
-  const end = Date.now() + 75000;
+  const end = Date.now() + 90000;
+  let lastProgressAt: string | undefined;
   while (Date.now() < end) {
     signal?.throwIfAborted();
     const response = await fetch(`/api/v1/journey-searches/${job.id}`, {
@@ -49,6 +50,13 @@ export async function plannedJourney(
     });
     const state = await response.json();
     if (!response.ok) throw new Error(state.error || "Search unavailable");
+    if (
+      state.progress?.at !== lastProgressAt &&
+      typeof state.progress?.step === "number"
+    ) {
+      lastProgressAt = state.progress.at;
+      onProgress?.(state.progress.step, state.progress.detail);
+    }
     if (state.status === "complete") return state.result;
     if (state.status === "failed")
       throw new Error(state.error || "Search failed");

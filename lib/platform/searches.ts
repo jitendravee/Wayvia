@@ -261,3 +261,22 @@ export async function executeSearch(
     clearTimeout(timer);
   }
 }
+
+/** A crashed or externally timed-out search process must not leave a job running forever. */
+export async function failInterruptedSearch(
+  id: string,
+  owner: string,
+  reason: string,
+) {
+  const record = await readRecord<SearchJob>(id, owner, "search");
+  if (!record || !["queued", "running"].includes(record.value.status)) return;
+  await putRecord(
+    {
+      ...record,
+      version: record.version + 1,
+      updatedAt: new Date().toISOString(),
+      value: { ...record.value, status: "failed", error: reason },
+    },
+    record.version,
+  );
+}

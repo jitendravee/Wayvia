@@ -14,6 +14,7 @@ export async function GET(
     {
       id,
       status: record.value.status,
+      progress: record.value.events.at(-1),
       result: record.value.result,
       error: record.value.error,
     },

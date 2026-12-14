@@ -8,8 +8,32 @@ const { database } = await import("../../lib/platform/store");
 const { syncData } = await import("./sync-data");
 export async function task(name: string, data: Record<string, string> = {}) {
   if (name === "search") {
-    const { executeSearch } = await import("../../lib/platform/searches");
-    await executeSearch(data.id, data.owner);
+    try {
+      const result = await run(
+        process.execPath,
+        [
+          "--max-old-space-size=768",
+          "--import",
+          "tsx",
+          "scripts/platform/search-job.ts",
+          data.id,
+          data.owner,
+        ],
+        { timeout: 70000, maxBuffer: 1000000, killSignal: "SIGKILL" },
+      );
+      console.log(result.stdout);
+    } catch {
+      const { failInterruptedSearch } =
+        await import("../../lib/platform/searches");
+      await failInterruptedSearch(
+        data.id,
+        data.owner,
+        "Search worker stopped before completing. Please retry; your existing trips are preserved.",
+      );
+      throw new Error(
+        "Isolated search process stopped or exceeded its execution budget",
+      );
+    }
   } else if (name === "refresh-transit") {
     let failure: unknown;
     try {

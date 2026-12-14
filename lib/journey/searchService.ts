@@ -17,6 +17,7 @@ import type { DoorPreferences } from "../door-to-door/types";
 import { directSearch } from "../graph/discover";
 import { getStationCoord, METRO_CLUSTERS } from "../geo";
 import { distance } from "../door-to-door/gtfs";
+import { railEndpointMatchesPlace } from "./rail-endpoints";
 import { runsOnBoardingDate } from "./service-date";
 
 export interface MultimodalDiscoveryResult extends GraphDiscoveryResult {
@@ -75,6 +76,8 @@ export async function searchJourneyPlaceFirst(
     source: string;
   }[] = [];
   const partial: PartialCoverage[] = [];
+  let searchLimits:
+    import("../graph/rail-combinations").CombinationStats | undefined;
 
   if (origin && destination) {
     // --- Kick off train's own multi-hop engine AND the generic bounded
@@ -127,6 +130,7 @@ export async function searchJourneyPlaceFirst(
     // --- Train's own multi-hop engine results (if train was requested) ---
     if (hasTrain) {
       if (trainResult) {
+        searchLimits = trainResult.graph.searchLimits;
         // Apply tagLegs to ensure all train legs have correct mode
         const taggedTrainResult = {
           ...trainResult,
@@ -299,7 +303,20 @@ export async function searchJourneyPlaceFirst(
   // Deduplicate results to avoid combining train and generic results for the same journeys
   // We'll do a simple deduplication based on leg sequences
   const valid = (c: JourneyCandidate) =>
+    c.legs.length > 0 &&
     c.extensionType !== "origin_extension" &&
+    (c.legs[0].mode !== "train" ||
+      (!!origin &&
+        railEndpointMatchesPlace(
+          c.legs[0].boardingStation || c.legs[0].from,
+          origin,
+        ))) &&
+    (c.legs.at(-1)!.mode !== "train" ||
+      (!!destination &&
+        railEndpointMatchesPlace(
+          c.legs.at(-1)!.deboardingStation || c.legs.at(-1)!.to,
+          destination,
+        ))) &&
     c.legs.every(
       (l) =>
         l.mode !== "train" ||
@@ -316,6 +333,7 @@ export async function searchJourneyPlaceFirst(
   });
 
   const graph = {
+    searchLimits,
     nodesDiscovered: hubsExplored.length + 2,
     edgesDiscovered: [
       ...allDirect,

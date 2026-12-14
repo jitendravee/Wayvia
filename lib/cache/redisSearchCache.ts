@@ -23,7 +23,7 @@ export class RedisSearchCache<T> extends LocalSearchCache<T> {
   }
   private key(key: string) {
     return (
-      "wayvaya:search:v5:" + createHash("sha256").update(key).digest("hex")
+      "wayvaya:search:v7:" + createHash("sha256").update(key).digest("hex")
     );
   }
   override async get(key: string): Promise<T | null> {

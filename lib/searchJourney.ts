@@ -472,7 +472,14 @@ async function buildSearchResponseFromCandidateResult(
     seatSummary: summarizeSeats(filteredJourneys),
     narrative,
     suggestion,
-    warnings: doorEvaluation?.warnings,
+    warnings: [
+      ...(doorEvaluation?.warnings || []),
+      ...(graph.searchLimits?.limited
+        ? [
+            "Connection exploration reached its computation limit. Direct services and a diverse set of connecting candidates are retained; this is not an exhaustive list of combinations.",
+          ]
+        : []),
+    ],
     doorEvaluatedCount: doorEvaluation?.evaluated,
     results: pagedResults,
     mapOverview: buildMapOverview(ranked),

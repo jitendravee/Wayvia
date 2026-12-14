@@ -157,6 +157,7 @@ export interface RankedResults {
 }
 
 export interface GraphStats {
+  searchLimits?: { examined: number; retained: number; limited: boolean };
   nodesDiscovered: number;
   edgesDiscovered: number;
   layers: number;
