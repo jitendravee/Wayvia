@@ -1,12 +1,28 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import {
+  useEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+  useCallback,
+} from "react";
 import { useQueries } from "@tanstack/react-query";
-import { Fragment } from "react";
-import { List, MapPinned, RefreshCw } from "lucide-react";
+
+import {
+  List,
+  MapPinned,
+  RefreshCw,
+  SlidersHorizontal,
+  Check,
+  ChevronDown,
+  ArrowRight,
+} from "lucide-react";
 import JourneyCard from "./JourneyCard";
 import type { DoorPreferences } from "@/lib/door-to-door/types";
-import OverviewMap from "./OverviewMap";
+import JourneyMap from "./JourneyMap";
+import JourneyInspector, { type JourneyDraft } from "./JourneyInspector";
+import MobileJourneySheet from "./MobileJourneySheet";
 import PartialMatchCard from "./PartialMatchCard";
 import FiltersBar from "./FiltersBar";
 import Pagination from "./Pagination";
@@ -16,7 +32,6 @@ import {
   FilterState,
   maxDurationInSet,
   maxFareInSet,
-  tagFor,
   buildLeadList,
   TransportFilter,
 } from "./filters";
@@ -319,6 +334,12 @@ export default function MultiLegResults({
     </div>
   );
 }
+const subscribeMobile = (callback: () => void) => {
+  const query = window.matchMedia("(max-width: 1023px)");
+  query.addEventListener("change", callback);
+  return () => query.removeEventListener("change", callback);
+};
+const mobileSnapshot = () => window.matchMedia("(max-width: 1023px)").matches;
 function LegPanel({
   doorPreferences,
   leg,
@@ -344,188 +365,247 @@ function LegPanel({
   onRefresh: () => void;
   refreshError?: string;
 }) {
-  const ranked = data.results;
-  const page = data.pagination?.page ?? 1;
-
-  const [mobileView, setMobileView] = useState<"list" | "map">("list");
-  const [selectedRank, setSelectedRank] = useState<number | null>(null);
-  const [hoveredRank, setHoveredRank] = useState<number | null>(null);
-
-  // Client-side safety filter: ensure journeys strictly match filters.transport
+  const [selectedKey, setSelectedKey] = useState<string | null>(null),
+    [view, setView] = useState<"map" | "timeline">("map"),
+    [sheetOpen, setSheetOpen] = useState(false),
+    [mapExpanded, setMapExpanded] = useState(false),
+    [advancedOpen, setAdvancedOpen] = useState(false);
+  const [savedKeys, setSavedKeys] = useState<Set<string>>(new Set());
+  const [drafts, setDrafts] = useState<Record<string, JourneyDraft>>({});
+  const rememberSaved = useCallback(
+    (id: string) => setSavedKeys((prev) => new Set(prev).add(id)),
+    [],
+  );
+  const rememberDraft = useCallback(
+    (id: string, draft: JourneyDraft) =>
+      setDrafts((prev) => ({ ...prev, [id]: draft })),
+    [],
+  );
+  const isMobile = useSyncExternalStore(
+    subscribeMobile,
+    mobileSnapshot,
+    () => false,
+  );
   const effectiveRanked = useMemo(() => {
-    if (!ranked) return null;
-    if (filters.transport === "any") return ranked;
-    const matchingAll = ranked.all.filter((j) => {
-      if (filters.transport === "mixed") return j.modesUsed.length > 1;
-      return j.modesUsed.length === 1 && j.modesUsed[0] === filters.transport;
-    });
-    if (matchingAll.length === ranked.all.length) return ranked;
-    if (matchingAll.length === 0) return null;
-    return rankJourneys(matchingAll, filters.sort);
-  }, [ranked, filters.transport, filters.sort]);
-
-  const fareCeiling = useMemo(
-    () => (effectiveRanked ? maxFareInSet(effectiveRanked.all) : 0),
+    const ranked = data.results;
+    if (!ranked || filters.transport === "any") return ranked;
+    const matching = ranked.all.filter((j) =>
+      filters.transport === "mixed"
+        ? j.modesUsed.length > 1
+        : j.modesUsed.length === 1 && j.modesUsed[0] === filters.transport,
+    );
+    return matching.length === ranked.all.length
+      ? ranked
+      : rankJourneys(matching, filters.sort);
+  }, [data.results, filters.transport, filters.sort]);
+  const page = data.pagination?.page ?? 1;
+  const displayList = useMemo(
+    () => (effectiveRanked ? buildLeadList(effectiveRanked) : []),
     [effectiveRanked],
   );
-  const durationCeiling = useMemo(
-    () => (effectiveRanked ? maxDurationInSet(effectiveRanked.all) : 0),
-    [effectiveRanked],
-  );
-
-  const hasFilterableSet =
-    effectiveRanked !== null &&
-    (effectiveRanked.all.length > 1 ||
-      (data.pagination !== undefined && data.pagination.total > 1));
-
-  const effectiveMapOverview = useMemo(() => {
-    if (!data.mapOverview) return [];
-    if (filters.transport === "any") return data.mapOverview;
-    return data.mapOverview.filter((entry) => {
-      if (filters.transport === "mixed") return entry.modes.length > 1;
-      return entry.modes.length === 1 && entry.modes[0] === filters.transport;
-    });
-  }, [data.mapOverview, filters.transport]);
-
-  const hasMap = page === 1 && effectiveMapOverview.length > 0;
-
-  const suggestion = (
-    data as unknown as {
-      suggestion?: { message: string; nextConnections: 1 | 2 | 3 };
-    }
-  ).suggestion;
-  const displayList = useMemo(() => {
-    if (!effectiveRanked) return [];
-    if (page !== 1) {
-      // Later pages: no curated lead cards, just tag each journey relative
-      // to the whole set (cheapest/fastest may still appear here if they
-      // land on a later page after filtering).
-      return effectiveRanked.all.map((j) => ({
-        journey: j,
-        tag: tagFor(j, effectiveRanked),
-      }));
-    }
-    return buildLeadList(effectiveRanked);
-  }, [effectiveRanked, page]);
-  return (
-    <section>
-      {!!data.warnings?.length && (
-        <div className="mb-5 rounded-xl border border-amber-200 bg-amber-50/70 p-4 text-xs leading-5 text-amber-950">
-          {data.warnings.map((warning, i) => (
-            <p key={i}>{warning}</p>
-          ))}
-        </div>
+  const index = displayList.findIndex(
+      ({ journey }) =>
+        (journey.journeyId || journeySignature(journey)) === selectedKey,
+    ),
+    selectedIndex = index < 0 ? 0 : index;
+  const selected = displayList[selectedIndex]?.journey,
+    summary = data.seatSummary;
+  const count = data.pagination?.total ?? displayList.length;
+  function inspect(journey: typeof selected, nextView: "map" | "timeline") {
+    if (!journey) return;
+    setSelectedKey(journey.journeyId || journeySignature(journey));
+    setView(nextView);
+    if (isMobile) setSheetOpen(true);
+  }
+  const inspector = selected ? (
+    <JourneyInspector
+      key={selected.journeyId || journeySignature(selected)}
+      journey={selected}
+      initiallySaved={savedKeys.has(
+        selected.journeyId || journeySignature(selected),
       )}
-
+      initialDraft={drafts[selected.journeyId || journeySignature(selected)]}
+      onSaved={rememberSaved}
+      onDraftChange={rememberDraft}
+      rank={selectedIndex + 1}
+      date={leg.date}
+      travelClass={data.travelClass}
+      quota={data.quota}
+      preferences={doorPreferences}
+      view={view}
+      onViewChange={setView}
+      onClose={isMobile ? () => setSheetOpen(false) : undefined}
+    />
+  ) : null;
+  return (
+    <section className="wv-results" aria-label="Journey options">
       <div
+        className="wv-results-heading"
         aria-label="Seat availability summary"
         aria-busy={loading}
-        className="mb-5 rounded-2xl border border-emerald-200 bg-emerald-50/50 p-4 sm:p-5"
       >
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 className="text-base font-semibold text-slate-950">
-              Available seats first
-            </h2>
-            <p className="mt-1 text-sm text-slate-700">
-              {data.seatSummary
-                ? `${data.seatSummary.available} journeys with seats on every leg · ${data.seatSummary.total} matching candidates`
-                : "Every intercity leg must report available seats to enter the first group."}
-            </p>
-            <p className="mt-1 text-xs text-slate-600">
-              {leg.date} · {data.travelClass || "3A"} · {data.quota || "GN"}.
-              Price, speed and changes sort within each seat group.
-            </p>
-          </div>
-          <button
-            type="button"
-            disabled={loading}
-            onClick={onRefresh}
-            className="wayvaya-button-secondary"
-          >
-            <RefreshCw size={14} className={loading ? "animate-spin" : ""} />
-            {loading ? "Checking seats…" : "Refresh availability"}
-          </button>
-        </div>
-        {data.seatSummary && (
-          <p className="mt-3 text-xs leading-5 text-slate-600">
-            {data.seatSummary.rac} RAC · {data.seatSummary.waitlist} waitlisted
-            · {data.seatSummary.unknown} unknown ·{" "}
-            {data.seatSummary.unavailable} unavailable ·{" "}
-            {data.seatSummary.infeasible} connections that do not fit.
-            {data.seatSummary.checkedAt && (
-              <>
-                {" "}
-                Observed{" "}
-                {new Date(data.seatSummary.checkedAt).toLocaleString("en-IN", {
-                  timeZone: "Asia/Kolkata",
-                  day: "2-digit",
-                  month: "short",
-                  hour: "2-digit",
-                  minute: "2-digit",
-                  hour12: false,
-                })}{" "}
-                IST. Recheck when booking.
-              </>
-            )}
+        <div>
+          <span className="wv-eyebrow">YOUR ROUTE OPTIONS</span>
+          <h2>
+            {summary?.available
+              ? `${summary.available} ways with available seats`
+              : count
+                ? "Let’s find your best connection"
+                : "Try another way"}
+          </h2>
+          <p>
+            {data.from} <ArrowRight size={13} /> {data.to}{" "}
+            <span>
+              ·{" "}
+              {new Date(leg.date + "T12:00:00Z").toLocaleDateString("en-IN", {
+                weekday: "short",
+                day: "numeric",
+                month: "short",
+              })}{" "}
+              · {data.travelClass || "3A"} · {data.quota || "GN"}
+            </span>
           </p>
-        )}
-        <p className="mt-2 text-xs leading-5 text-slate-600">
-          Search includes direct, connecting and supported split-ticket options
-          within the selected junction and provider limits.
-        </p>
-        {!loading &&
-          data.seatSummary?.available === 0 &&
-          (data.maxConnections ?? 2) < 3 && (
+        </div>
+        <button
+          type="button"
+          className="wv-refresh"
+          disabled={loading}
+          onClick={onRefresh}
+        >
+          <RefreshCw size={14} className={loading ? "animate-spin" : ""} />
+          {loading ? "Checking seats…" : "Refresh availability"}
+        </button>
+      </div>
+      <div className="wv-result-tools">
+        <div
+          className="wv-sort-pills"
+          aria-label="Sort within availability groups"
+        >
+          {[
+            { key: "best", label: "Best with seats" },
+            { key: "fastest", label: "Fastest" },
+            { key: "cheapest", label: "Lowest fare" },
+          ].map((option) => (
             <button
+              key={option.key}
               type="button"
-              className="wayvaya-button-secondary mt-3"
+              aria-pressed={filters.sort === option.key}
+              disabled={loading}
               onClick={() =>
-                onRefine({
-                  maxConnections: ((data.maxConnections ?? 2) + 1) as 2 | 3,
+                onFiltersChange({
+                  ...filters,
+                  sort: option.key as FilterState["sort"],
                 })
               }
             >
-              Search more connections
+              {option.key === "best" && <Check size={12} />} {option.label}
             </button>
-          )}
-        {loading && (
-          <p role="status" className="mt-2 text-xs text-violet">
-            Updating seat observations and ranking; previous results remain
-            visible until the search completes.
-          </p>
-        )}
-        {refreshError && (
-          <p role="alert" className="mt-2 text-xs text-red-700">
-            The latest check failed: {refreshError}. Any cards still shown are
-            from the previous check.
-          </p>
-        )}
+          ))}
+        </div>
+        <button
+          type="button"
+          className="wv-filter-button"
+          aria-expanded={advancedOpen}
+          onClick={() => setAdvancedOpen(!advancedOpen)}
+        >
+          <SlidersHorizontal size={14} />
+          Class & filters
+        </button>
+        <div className="wv-mobile-view-switch">
+          <button
+            type="button"
+            aria-pressed={!mapExpanded}
+            onClick={() => setMapExpanded(false)}
+          >
+            <List size={14} />
+            Routes
+          </button>
+          <button
+            type="button"
+            aria-pressed={mapExpanded}
+            onClick={() => setMapExpanded(true)}
+          >
+            <MapPinned size={14} />
+            Map
+          </button>
+        </div>
       </div>
-      {/* FiltersBar is deliberately NOT gated behind `ranked` — a leg with
-          zero results is exactly when class/quota/junctions need to be
-          reachable, since they're the way to retry with different search
-          parameters. Only the results list + map below stay gated. */}
-      <FiltersBar
-        filters={filters}
-        onChange={onFiltersChange}
-        fareCeiling={fareCeiling}
-        durationCeiling={durationCeiling}
-        resultCount={
-          filters.transport === "any"
-            ? (data.pagination?.total ??
-              (effectiveRanked ? effectiveRanked.all.length : 0))
-            : effectiveRanked
-              ? effectiveRanked.all.length
-              : 0
-        }
-        travelClass={data.travelClass ?? "3A"}
-        quota={data.quota ?? "GN"}
-        maxHubs={maxHubs}
-        maxConnections={data.maxConnections ?? 2}
-        onRefine={onRefine}
-        refining={loading}
-      />
+      {advancedOpen && (
+        <div className="wv-advanced-filters">
+          <FiltersBar
+            filters={filters}
+            onChange={onFiltersChange}
+            fareCeiling={
+              effectiveRanked ? maxFareInSet(effectiveRanked.all) : 0
+            }
+            durationCeiling={
+              effectiveRanked ? maxDurationInSet(effectiveRanked.all) : 0
+            }
+            resultCount={count}
+            travelClass={data.travelClass ?? "3A"}
+            quota={data.quota ?? "GN"}
+            maxHubs={maxHubs}
+            maxConnections={data.maxConnections ?? 2}
+            onRefine={onRefine}
+            refining={loading}
+          />
+        </div>
+      )}
+      <div className="wv-search-context">
+        <span>
+          <i className="wv-status-dot" />
+          {summary?.available ?? 0} all-leg available{" "}
+          <span className="wv-context-count">
+            / {count.toLocaleString("en-IN")} combinations
+          </span>
+        </span>
+        {summary?.checkedAt && (
+          <span>
+            Checked{" "}
+            {new Date(summary.checkedAt).toLocaleTimeString("en-IN", {
+              timeZone: "Asia/Kolkata",
+              hour: "2-digit",
+              minute: "2-digit",
+              hour12: false,
+            })}{" "}
+            IST
+          </span>
+        )}
+        <details>
+          <summary>
+            Coverage & search notes <ChevronDown size={11} />
+          </summary>
+          <div>
+            <p>
+              Available seats first, then RAC, waitlisted, unknown and
+              unavailable. Sorting applies within each group. Recheck seats when
+              booking.
+            </p>
+            {summary && (
+              <p>
+                {summary.rac} RAC · {summary.waitlist} waitlisted ·{" "}
+                {summary.unknown} unknown · {summary.unavailable} unavailable ·{" "}
+                {summary.infeasible} infeasible.
+              </p>
+            )}
+            {data.warnings?.map((warning, i) => (
+              <p key={i}>{warning}</p>
+            ))}
+          </div>
+        </details>
+      </div>
+      {loading && (
+        <p role="status" className="wv-result-status">
+          Checking fresh seats and connections. Previous results remain visible
+          until this search completes.
+        </p>
+      )}
+      {refreshError && (
+        <p role="alert" className="wv-result-error">
+          The latest check failed: {refreshError}. Cards still shown are from
+          the previous check.
+        </p>
+      )}
       {!effectiveRanked && (
         <NoResultsState
           from={data.from}
@@ -533,157 +613,123 @@ function LegPanel({
           date={leg.date}
           partialCount={data.partial?.length ?? 0}
           partialAnchorId="partial-matches"
-          suggestion={suggestion}
+          suggestion={data.suggestion ?? undefined}
           onWidenSearch={
-            suggestion
-              ? () => onRefine({ maxConnections: suggestion.nextConnections })
+            data.suggestion
+              ? () =>
+                  onRefine({ maxConnections: data.suggestion!.nextConnections })
               : undefined
           }
           loading={loading}
         />
       )}
-      {effectiveRanked && (
-        <>
-          {hasMap && (
-            <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-40 md:hidden pointer-events-auto">
-              <div className="inline-flex items-center rounded-full border border-border/80 bg-white/95 p-1 shadow-xl shadow-ink/15 backdrop-blur-md">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMobileView("list");
-                    window.scrollTo({ top: 0, behavior: "smooth" });
-                  }}
-                  className={`flex items-center gap-1.5 rounded-full px-4 py-1.5 font-mono text-[12px] font-semibold transition-all ${
-                    mobileView === "list"
-                      ? "bg-violet text-white shadow-sm"
-                      : "text-ink-muted hover:text-ink"
-                  }`}
-                >
-                  <List
-                    size={13}
-                    className={
-                      mobileView === "list" ? "text-white" : "text-ink-dim"
-                    }
-                  />
-                  List ({displayList.length})
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMobileView("map");
-                    window.scrollTo({ top: 0, behavior: "smooth" });
-                  }}
-                  className={`flex items-center gap-1.5 rounded-full px-4 py-1.5 font-mono text-[12px] font-semibold transition-all ${
-                    mobileView === "map"
-                      ? "bg-violet text-white shadow-sm"
-                      : "text-ink-muted hover:text-ink"
-                  }`}
-                >
-                  <MapPinned
-                    size={13}
-                    className={
-                      mobileView === "map" ? "text-white" : "text-ink-dim"
-                    }
-                  />
-                  Map View
-                </button>
-              </div>
+      {selected && (
+        <div
+          className={`wv-journey-workspace ${mapExpanded ? "mobile-map-expanded" : ""}`}
+        >
+          {isMobile && (
+            <div className="wv-mobile-map">
+              <JourneyMap
+                journey={selected}
+                preferences={doorPreferences}
+                compact={!mapExpanded}
+              />
+              <button
+                type="button"
+                className="wv-map-preview"
+                onClick={() => inspect(selected, "timeline")}
+              >
+                <span>
+                  <strong>
+                    Option {selectedIndex + 1} ·{" "}
+                    {journeySeatStatus(selected) === "available"
+                      ? "Seats available"
+                      : "Review seat status"}
+                  </strong>
+                  <small>
+                    {selected.legs.map((l) => l.trainNo).join(" → ")} · Open the
+                    full journey
+                  </small>
+                </span>
+                <ArrowRight size={17} />
+              </button>
             </div>
           )}
-
-          <div className="flex flex-col gap-6 lg:grid lg:grid-cols-12 lg:items-start pb-20 md:pb-0">
-            <div
-              className={`w-full ${
-                hasMap ? "lg:col-span-7 xl:col-span-7" : "lg:col-span-12"
-              } ${hasMap && mobileView !== "list" ? "hidden md:block" : ""}`}
-            >
-              <div className="space-y-3">
-                {displayList.map(({ journey, tag }, i) => (
-                  <Fragment
-                    key={journey.journeyId || journeySignature(journey)}
-                  >
-                    {(i === 0 ||
-                      journeySeatStatus(displayList[i - 1].journey) !==
-                        journeySeatStatus(journey) ||
-                      (displayList[i - 1].journey.connectionSupport !==
-                        "infeasible" &&
-                        journey.connectionSupport === "infeasible")) && (
-                      <h3 className="pt-2 text-sm font-semibold text-slate-800">
-                        {journey.connectionSupport === "infeasible"
-                          ? "Connections that do not fit"
-                          : SEAT_LABEL[journeySeatStatus(journey)]}
-                      </h3>
-                    )}
-                    <JourneyCard
-                      doorPreferences={doorPreferences}
-                      journey={journey}
-                      tag={tag}
-                      rank={i + 1}
-                      isHighlighted={(hoveredRank ?? selectedRank) === i + 1}
-                      onMouseEnter={() => setHoveredRank(i + 1)}
-                      onMouseLeave={() => setHoveredRank(null)}
-                      searchDate={leg.date}
-                    />
-                  </Fragment>
-                ))}
-              </div>
-
-              {hasFilterableSet && data.pagination && (
-                <>
-                  <Pagination
-                    page={data.pagination.page}
-                    totalPages={data.pagination.totalPages}
-                    onChange={onPageChange}
-                    disabled={loading}
-                  />
-                  <div className="mt-2 text-center font-mono text-[11px] text-ink-dim">
-                    {data.pagination.total} total route
-                    {data.pagination.total === 1 ? "" : "s"} found · page{" "}
-                    {data.pagination.page} of {data.pagination.totalPages}
-                  </div>
-                </>
-              )}
+          <div className="wv-option-list">
+            <div className="wv-list-heading">
+              <h3>Available seats first</h3>
+              <span>{displayList.length} options on this page</span>
             </div>
-
-            {hasMap && (
-              <div
-                className={`w-full lg:col-span-5 xl:col-span-5 lg:sticky lg:top-24 ${
-                  mobileView !== "map" ? "hidden md:block" : ""
-                }`}
-              >
-                <OverviewMap
-                  entries={effectiveMapOverview}
-                  activeRouteRank={hoveredRank ?? selectedRank}
-                  onSelectRouteRank={(rank) => {
-                    setSelectedRank(rank);
-                    const el = document.getElementById(`journey-card-${rank}`);
-                    if (el) {
-                      el.scrollIntoView({
-                        behavior: "smooth",
-                        block: "center",
-                      });
-                    }
-                  }}
+            {displayList.map(({ journey }, i) => (
+              <div key={journey.journeyId || journeySignature(journey)}>
+                {i > 0 &&
+                  journeySeatStatus(displayList[i - 1].journey) !==
+                    journeySeatStatus(journey) && (
+                    <p className="wv-seat-group-label">
+                      {SEAT_LABEL[journeySeatStatus(journey)]}
+                    </p>
+                  )}
+                <JourneyCard
+                  journey={journey}
+                  rank={i + 1}
+                  searchDate={leg.date}
+                  doorPreferences={doorPreferences}
+                  isHighlighted={i === selectedIndex}
+                  onInspect={(next) => inspect(journey, next)}
                 />
               </div>
-            )}
-          </div>
-        </>
-      )}
-      {page === 1 && data.partial && data.partial.length > 0 && (
-        <div id="partial-matches" className="mb-6 scroll-mt-24">
-          <div className="mb-2.5 font-mono text-[11px] uppercase tracking-wider text-ink-muted">
-            Partway-there matches — real trains covering part of this leg
-          </div>
-          <div className="space-y-3">
-            {data.partial.map((p, i) => (
-              <PartialMatchCard
-                key={`${p.type}-${p.hub}-${p.leg.trainNo}-${i}`}
-                match={p}
-              />
             ))}
+            {data.pagination && data.pagination.totalPages > 1 && (
+              <Pagination
+                page={page}
+                totalPages={data.pagination.totalPages}
+                onChange={(next) => {
+                  onPageChange(next);
+                  setSelectedKey(null);
+                }}
+                disabled={loading}
+              />
+            )}
+            <p className="wv-page-count">
+              {count.toLocaleString("en-IN")} matching combinations · Page{" "}
+              {page} of {data.pagination?.totalPages ?? 1}
+            </p>
+            {!loading &&
+              summary?.available === 0 &&
+              (data.maxConnections ?? 2) < 3 && (
+                <button
+                  type="button"
+                  className="wayvaya-button-secondary w-full"
+                  onClick={() =>
+                    onRefine({
+                      maxConnections: ((data.maxConnections ?? 2) + 1) as 2 | 3,
+                    })
+                  }
+                >
+                  Search more connections <ArrowRight size={13} />
+                </button>
+              )}
           </div>
+          {!isMobile && (
+            <aside className="wv-desktop-inspector">{inspector}</aside>
+          )}
+          {isMobile && (
+            <MobileJourneySheet
+              open={sheetOpen}
+              onClose={() => setSheetOpen(false)}
+            >
+              {inspector}
+            </MobileJourneySheet>
+          )}
         </div>
+      )}
+      {page === 1 && !!data.partial?.length && (
+        <details id="partial-matches" className="wv-partial">
+          <summary>Services covering part of your journey</summary>
+          {data.partial.map((match, i) => (
+            <PartialMatchCard key={`${match.hub}-${i}`} match={match} />
+          ))}
+        </details>
       )}
     </section>
   );

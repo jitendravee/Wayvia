@@ -3,7 +3,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { todayIso } from "@/lib/date";
 import { dateAtOffset } from "@/lib/journey/service-date";
-import { ArrowRight } from "lucide-react";
+import { ArrowRight, MapPin, ChevronDown, Pencil } from "lucide-react";
+import { getStationCityName } from "@/lib/geo";
+import { formatDatePretty } from "@/lib/date";
 import type { StopEntry } from "./JourneyStopsForm";
 import JourneyStopsForm from "./JourneyStopsForm";
 import type { Mode, TripLeg } from "../types";
@@ -37,6 +39,7 @@ interface Props {
   onSubmit: () => void;
   onSubmitMulti: (legs: TripLeg[]) => void;
   loading: boolean;
+  hasResults?: boolean;
 }
 export default function SearchForm({
   values,
@@ -46,6 +49,7 @@ export default function SearchForm({
   onSubmit,
   onSubmitMulti,
   loading,
+  hasResults = false,
 }: Props) {
   // We manage the entire route state through JourneyStopsForm. This local
   // copy IS the source of truth for what's in the From/To boxes — it
@@ -55,6 +59,10 @@ export default function SearchForm({
   // back into this state was the bug: typing a letter re-resolved the
   // (partial, usually wrong) text, and the moment that fetch returned it
   // stomped whatever the user had typed since — see lastSentRef below.
+  const [editing, setEditing] = useState(false);
+  const [doorExpanded, setDoorExpanded] = useState(
+    !!(values.door?.origin || values.door?.destination),
+  );
   const [origin, setOrigin] = useState(values.from);
   const [stops, setStops] = useState<StopEntry[]>(() => [
     { id: "base", to: values.to, date: values.date },
@@ -161,6 +169,7 @@ export default function SearchForm({
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (invalid) return;
+    setEditing(false);
     if (multi) onSubmitMulti(legs);
     else onSubmit();
   }
@@ -196,14 +205,53 @@ export default function SearchForm({
     </button>
   );
 
+  if (hasResults && !editing)
+    return (
+      <button
+        type="button"
+        className="wv-search-recap"
+        disabled={loading}
+        onClick={() => setEditing(true)}
+        aria-label="Edit search"
+      >
+        <span className="wv-recap-route">
+          <span>
+            <small>FROM</small>
+            <strong>{getStationCityName(values.from)}</strong>
+          </span>
+          <ArrowRight size={16} />
+          <span>
+            <small>TO</small>
+            <strong>
+              {getStationCityName(extraStops.at(-1)?.to || values.to)}
+            </strong>
+          </span>
+        </span>
+        <span className="wv-recap-date">
+          {formatDatePretty(values.date)}
+          <small>
+            {extraStops.length
+              ? `${extraStops.length} added stop${extraStops.length === 1 ? "" : "s"}`
+              : values.door?.origin || values.door?.destination
+                ? "Door-to-door directions added"
+                : "City-to-city search"}
+          </small>
+        </span>
+        <span className="wv-recap-edit">
+          <Pencil size={13} />
+          Edit search
+        </span>
+      </button>
+    );
   return (
     <form
       onSubmit={handleSubmit}
-      className="wayvaya-search mb-8 overflow-visible rounded-2xl border border-slate-200 bg-white"
+      className="wayvaya-search wv-search-form mb-6 overflow-visible rounded-2xl border border-slate-200 bg-white"
     >
       {/* The route input – now using the full JourneyStopsForm */}
       <div className="px-4 py-4 sm:px-5">
         <JourneyStopsForm
+          compact
           idPrefix="search"
           origin={origin}
           onOriginChange={handleOriginChange}
@@ -237,7 +285,19 @@ export default function SearchForm({
                 {label}
               </button>
             ))}
-            <span>Available seats are ranked first.</span>
+            <button
+              type="button"
+              className="wv-door-toggle"
+              aria-expanded={doorExpanded}
+              aria-controls="door-preferences"
+              onClick={() => setDoorExpanded(!doorExpanded)}
+            >
+              <MapPin size={13} />
+              {values.door?.origin || values.door?.destination
+                ? "Door-to-door directions"
+                : "Add doorstep directions"}
+              <ChevronDown size={12} />
+            </button>
           </div>
         )}
         {invalid && (
@@ -248,131 +308,139 @@ export default function SearchForm({
           </p>
         )}
       </div>
-      <div className="border-t border-violet-100 bg-violet-50/40 px-4 py-4 sm:px-5">
-        <h2 className="text-sm font-semibold text-slate-950">
-          Plan from your door to your destination
-        </h2>
-        <p className="mt-1 text-xs leading-5 text-slate-600">
-          Choose precise places so local access can influence your route. Your
-          addresses stay out of shared links.
-        </p>
-        <div className="mt-3 grid gap-4 md:grid-cols-2">
-          <DoorPointInput
-            label="Start at your door / landmark"
-            currentLocation
-            disabled={loading}
-            value={values.door?.origin}
-            onChange={(origin) =>
-              onChange({
-                ...values,
-                door: { boardingBufferMin: 30, ...values.door, origin },
-              })
-            }
-          />
-          <DoorPointInput
-            label="End at your exact destination"
-            disabled={loading}
-            value={values.door?.destination}
-            onChange={(destination) =>
-              onChange({
-                ...values,
-                door: { boardingBufferMin: 30, ...values.door, destination },
-              })
-            }
-          />
-        </div>
-        <label className="mt-3 flex flex-wrap items-center gap-2 text-xs text-slate-700">
-          Allow before each boarding
-          <select
-            aria-label="Boarding allowance"
-            disabled={loading}
-            value={values.door?.boardingBufferMin ?? 30}
-            onChange={(e) =>
-              onChange({
-                ...values,
-                door: {
-                  ...values.door,
-                  boardingBufferMin: Number(e.target.value),
-                },
-              })
-            }
-            className="rounded-lg border border-slate-300 bg-white px-2 py-1"
-          >
-            {[15, 30, 45, 60, 90, 120].map((min) => (
-              <option key={min} value={min}>
-                {min} minutes
-              </option>
-            ))}
-          </select>
-        </label>
-        <div className="mt-4 flex flex-wrap items-center gap-4 text-xs text-slate-700">
-          <label>
-            Leave home after{" "}
-            <input
-              aria-label="Earliest departure from home"
-              type="time"
-              value={values.door?.departureTime || ""}
-              onChange={(e) =>
+      {doorExpanded && (
+        <div
+          id="door-preferences"
+          className="wv-door-preferences border-t border-slate-200 px-4 py-4 sm:px-5"
+        >
+          <h2 className="text-sm font-semibold text-slate-950">
+            Plan from your door to your destination
+          </h2>
+          <p className="mt-1 text-xs leading-5 text-slate-600">
+            Choose precise places so local access can influence your route. Your
+            addresses stay out of shared links.
+          </p>
+          <div className="mt-3 grid gap-4 md:grid-cols-2">
+            <DoorPointInput
+              label="Start at your door / landmark"
+              currentLocation
+              disabled={loading}
+              value={values.door?.origin}
+              onChange={(origin) =>
                 onChange({
                   ...values,
-                  door: {
-                    boardingBufferMin: 30,
-                    ...values.door,
-                    departureTime: e.target.value || undefined,
-                  },
-                })
-              }
-              className="ml-2 rounded-lg border border-slate-300 bg-white p-2"
-            />
-          </label>
-          <label>
-            Maximum walking{" "}
-            <select
-              aria-label="Maximum total walking per local connection"
-              value={values.door?.maxWalkM || 1400}
-              onChange={(e) =>
-                onChange({
-                  ...values,
-                  door: {
-                    boardingBufferMin: 30,
-                    ...values.door,
-                    maxWalkM: Number(e.target.value),
-                  },
-                })
-              }
-              className="ml-2 rounded-lg border border-slate-300 bg-white p-2"
-            >
-              {[500, 1000, 1400, 2000, 3000].map((m) => (
-                <option key={m} value={m}>
-                  {m} m
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="flex items-center gap-2">
-            <input
-              type="checkbox"
-              checked={values.door?.wheelchair || false}
-              onChange={(e) =>
-                onChange({
-                  ...values,
-                  door: {
-                    boardingBufferMin: 30,
-                    ...values.door,
-                    wheelchair: e.target.checked,
-                  },
+                  door: { boardingBufferMin: 30, ...values.door, origin },
                 })
               }
             />
-            Wheelchair accessible
-          </label>
+            <DoorPointInput
+              label="End at your exact destination"
+              disabled={loading}
+              value={values.door?.destination}
+              onChange={(destination) =>
+                onChange({
+                  ...values,
+                  door: { boardingBufferMin: 30, ...values.door, destination },
+                })
+              }
+            />
+          </div>
+          <details className="wv-travel-preferences">
+            <summary>Walking, boarding & accessibility preferences</summary>
+            <label className="mt-3 flex flex-wrap items-center gap-2 text-xs text-slate-700">
+              Allow before each boarding
+              <select
+                aria-label="Boarding allowance"
+                disabled={loading}
+                value={values.door?.boardingBufferMin ?? 30}
+                onChange={(e) =>
+                  onChange({
+                    ...values,
+                    door: {
+                      ...values.door,
+                      boardingBufferMin: Number(e.target.value),
+                    },
+                  })
+                }
+                className="rounded-lg border border-slate-300 bg-white px-2 py-1"
+              >
+                {[15, 30, 45, 60, 90, 120].map((min) => (
+                  <option key={min} value={min}>
+                    {min} minutes
+                  </option>
+                ))}
+              </select>
+            </label>
+            <div className="mt-4 flex flex-wrap items-center gap-4 text-xs text-slate-700">
+              <label>
+                Leave home after{" "}
+                <input
+                  aria-label="Earliest departure from home"
+                  type="time"
+                  value={values.door?.departureTime || ""}
+                  onChange={(e) =>
+                    onChange({
+                      ...values,
+                      door: {
+                        boardingBufferMin: 30,
+                        ...values.door,
+                        departureTime: e.target.value || undefined,
+                      },
+                    })
+                  }
+                  className="ml-2 rounded-lg border border-slate-300 bg-white p-2"
+                />
+              </label>
+              <label>
+                Maximum walking{" "}
+                <select
+                  aria-label="Maximum total walking per local connection"
+                  value={values.door?.maxWalkM || 1400}
+                  onChange={(e) =>
+                    onChange({
+                      ...values,
+                      door: {
+                        boardingBufferMin: 30,
+                        ...values.door,
+                        maxWalkM: Number(e.target.value),
+                      },
+                    })
+                  }
+                  className="ml-2 rounded-lg border border-slate-300 bg-white p-2"
+                >
+                  {[500, 1000, 1400, 2000, 3000].map((m) => (
+                    <option key={m} value={m}>
+                      {m} m
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={values.door?.wheelchair || false}
+                  onChange={(e) =>
+                    onChange({
+                      ...values,
+                      door: {
+                        boardingBufferMin: 30,
+                        ...values.door,
+                        wheelchair: e.target.checked,
+                      },
+                    })
+                  }
+                />
+                Wheelchair accessible
+              </label>
+            </div>
+          </details>
+          <p className="mt-2 text-[11px] text-slate-500">
+            Address search uses OpenStreetMap-derived data. Local schedules and
+            street routing depend on regional coverage; live predictions are
+            labelled separately.
+          </p>
         </div>
-        <p className="mt-2 text-[11px] text-slate-500">
-          Address search uses OpenStreetMap-derived data. Local schedules and
-          street routing depend on regional coverage; live predictions are
-          labelled separately.
-        </p>
-      </div>
+      )}
     </form>
   );
 }

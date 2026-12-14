@@ -19,7 +19,8 @@ import { todayIso } from "@/lib/date";
 import { plannedJourney } from "@/lib/query/plannedJourney";
 import CoveragePanel from "./CoveragePanel";
 import ActiveTrips from "./ActiveTrips";
-import { Route, MapPin, ShieldCheck } from "lucide-react";
+import { Route } from "lucide-react";
+import "../styles/planner.css";
 const PAGE_SIZE = 10;
 
 export function PageInner() {
@@ -350,38 +351,23 @@ export function PageInner() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   return (
-    <main className="wayvaya-planner mx-auto max-w-[1440px] px-4 pb-24 pt-8 sm:px-8 lg:px-10">
-      <header className="wayvaya-planner-intro mb-8 grid items-center gap-6 lg:grid-cols-[1fr_auto]">
+    <main className="wayvaya-planner mx-auto max-w-[1480px] px-4 pb-16 pt-6 sm:px-7 lg:px-9">
+      <header className="wv-planner-heading">
         <div>
-          <p className="mb-3 flex items-center gap-2 text-[11px] font-bold uppercase tracking-[.2em] text-violet">
-            <span className="h-1.5 w-1.5 rounded-full bg-violet" />
-            The whole way, together
-          </p>
-          <h1 className="max-w-3xl text-3xl font-semibold leading-tight tracking-tight text-slate-950 sm:text-5xl">
-            Every connection.
-            <br className="hidden sm:block" /> One complete journey.
-          </h1>
-          <p className="mt-4 max-w-xl text-sm leading-6 text-slate-600">
-            From your front door to your final stop. Find trains and local
-            connections, understand every change, and keep your next step close.
+          <span className="wv-eyebrow">WAYVAYA / JOURNEY PLANNER</span>
+          <h1>A good journey starts with a seat.</h1>
+          <p>
+            Find available seats. Understand every connection. Get there your
+            way.
           </p>
         </div>
-        <div className="hidden items-center gap-3 rounded-2xl border border-violet-100 bg-white/80 p-5 lg:flex">
-          <span className="rounded-full bg-violet-50 p-3 text-violet">
-            <MapPin size={20} />
-          </span>
-          <span className="h-px w-8 bg-violet-200" />
-          <span className="rounded-full bg-violet p-3 text-white">
-            <Route size={20} />
-          </span>
-          <span className="h-px w-8 bg-violet-200" />
-          <span className="rounded-full bg-emerald-50 p-3 text-emerald-700">
-            <ShieldCheck size={20} />
-          </span>
-        </div>
+        <span className="wv-heading-note">
+          <Route size={16} /> One trip. The whole way.
+        </span>
       </header>
       <ActiveTrips />
       <SearchForm
+        hasResults={!!tripData}
         values={form}
         onChange={setForm}
         filters={filters}
@@ -396,7 +382,7 @@ export function PageInner() {
       {error && (
         <div className="mb-5 rounded-lg border border-signal-red/30 border-l-4 border-l-signal-red bg-signal-red-soft/60 px-5 py-4">
           <div className="font-display text-[15px] font-semibold text-ink">
-            That search hit a snag — no worries, it&rsquo;s not you.
+            We couldn’t finish this search.
           </div>
           <div className="mt-1 text-[13px] leading-relaxed text-ink-muted">
             {error}

@@ -1,6 +1,6 @@
 "use client";
 import dynamic from "next/dynamic";
-import { useState, useEffect } from "react";
+import { useState, useEffect, Fragment } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
   ArrowUpRight,
@@ -10,6 +10,9 @@ import {
   Footprints,
   Navigation,
   BookOpen,
+  MapPin,
+  ArrowRight,
+  Clock3,
 } from "lucide-react";
 import type {
   DoorPreferences,
@@ -22,6 +25,7 @@ import type {
 import type { AnnotatedJourney } from "../types";
 import { getLegBookingOptions } from "@/lib/bookingLinks";
 import DoorPointInput from "./DoorPointInput";
+import { AvailabilityPill } from "./JourneyCard";
 const LocalRouteMap = dynamic(() => import("./LocalRouteMap"), { ssr: false });
 const time = (iso?: string) =>
   iso
@@ -35,132 +39,181 @@ const time = (iso?: string) =>
       })
     : "";
 const icons = { train: TrainFront, bus: BusFront, flight: Plane };
-function RouteOption({ route }: { route: LocalRoute }) {
+function RouteOption({
+  route,
+  connection,
+  onShowMap,
+}: {
+  route: LocalRoute;
+  connection: LocalConnection;
+  onShowMap?: (id: string, route: LocalRoute) => void;
+}) {
   const [showMap, setShowMap] = useState(false);
+  const shortTime = (iso: string) =>
+    new Date(iso).toLocaleTimeString("en-IN", {
+      timeZone: "Asia/Kolkata",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+    });
   return (
-    <div className="mt-3 space-y-3">
-      <p className="text-xs font-semibold text-slate-700">
-        {time(route.departure)} → {time(route.arrival)} IST ·{" "}
-        {route.durationMin} min
-      </p>
-      {route.steps.map((s, i) => {
-        const Icon =
-          s.mode === "WALK"
-            ? Footprints
-            : s.mode === "BUS"
-              ? BusFront
-              : s.mode === "CAR"
-                ? Navigation
-                : TrainFront;
-        return (
-          <div key={i} className="flex gap-3">
-            <span className="mt-1 rounded-lg bg-white p-1.5 text-slate-500">
-              <Icon size={14} />
-            </span>
-            <div className="min-w-0 text-xs leading-5">
-              <p className="font-semibold text-slate-800">
-                {s.mode === "CAR"
-                  ? "Road estimate · vehicle unconfirmed"
-                  : s.mode.replaceAll("_", " ")}
-                {s.line ? ` · ${s.line}` : ""}
-                {s.headsign ? ` towards ${s.headsign}` : ""}
-              </p>
-              <p className="text-slate-600">
-                {s.from} → {s.to}
-              </p>
-              <p className="text-[11px] text-slate-600">
-                {time(s.departure)} · {s.durationMin} min
-                {s.distanceM ? ` · ${s.distanceM} m` : ""} ·{" "}
-                {s.realtime ? "Live prediction" : "Scheduled / estimated"}
-              </p>
-              {s.instructions.length > 0 && (
-                <details className="mt-1">
-                  <summary className="cursor-pointer text-[11px] text-violet">
-                    Directions & timing notes
-                  </summary>
-                  <ul className="mt-2 space-y-1">
-                    {s.instructions.map((line, n) => (
-                      <li key={n} className="text-slate-600">
-                        {line}
-                      </li>
+    <div className="wv-local-route">
+      <div className="wv-local-meta">
+        <Clock3 size={12} />
+        {shortTime(route.departure)}–{shortTime(route.arrival)} ·{" "}
+        {route.durationMin} min <span>Scheduled / estimated</span>
+      </div>
+      <ol className="wv-local-steps">
+        {route.steps.map((step, i) => {
+          const Icon =
+            step.mode === "WALK"
+              ? Footprints
+              : step.mode === "BUS"
+                ? BusFront
+                : step.mode === "CAR"
+                  ? Navigation
+                  : TrainFront;
+          const friendly = (name: string, fallback: string) =>
+            /^[\d.,\s-]+$/.test(name) ? fallback : name;
+          const from = friendly(
+              step.from === "START" ? connection.from : step.from,
+              "Your starting point",
+            ),
+            to = friendly(
+              step.to === "END" ? connection.to : step.to,
+              "Your destination",
+            );
+          return (
+            <li key={i}>
+              <time dateTime={step.departure}>{shortTime(step.departure)}</time>
+              <span
+                className={`wv-step-icon ${step.mode === "WALK" ? "is-walk" : ""}`}
+              >
+                <Icon size={14} />
+              </span>
+              <div>
+                <strong>
+                  {step.mode === "WALK"
+                    ? "Walk"
+                    : step.mode === "CAR"
+                      ? "Road estimate · vehicle unconfirmed"
+                      : step.line
+                        ? `${step.mode === "BUS" ? "Bus" : step.mode.replaceAll("_", " ")} ${step.line}`
+                        : step.mode.replaceAll("_", " ")}
+                </strong>
+                <p>
+                  {from} <ArrowRight size={11} /> {to}
+                </p>
+                <small>
+                  {step.durationMin} min
+                  {step.distanceM ? ` · ${step.distanceM} m` : ""}
+                  {step.realtime ? " · Provider prediction" : ""}
+                </small>
+                {step.instructions.length > 0 && (
+                  <details className="wv-step-notes">
+                    <summary>Directions</summary>
+                    {step.instructions.map((instruction, n) => (
+                      <p key={n}>{instruction}</p>
                     ))}
-                  </ul>
-                </details>
-              )}
-            </div>
-          </div>
-        );
-      })}
-      <a
-        href={route.attributionUrl}
-        target="_blank"
-        rel="noreferrer"
-        className="inline-flex items-center gap-1 text-[10px] leading-5 text-slate-600 underline"
-      >
-        {route.provider}
-        <ArrowUpRight size={11} />
-      </a>
-      {route.attributions?.map((a) => (
-        <a
-          key={a.url}
-          href={a.url}
-          target="_blank"
-          rel="noreferrer"
-          className="block text-[10px] leading-5 text-slate-600 underline"
+                  </details>
+                )}
+              </div>
+            </li>
+          );
+        })}
+      </ol>
+      {route.steps.some((step) => step.geometry?.length) && (
+        <button
+          type="button"
+          className="wv-text-button"
+          onClick={() =>
+            onShowMap ? onShowMap(connection.id, route) : setShowMap(!showMap)
+          }
         >
-          {a.name}
-        </a>
-      ))}
-      {route.steps.some((s) => s.geometry?.length) && (
-        <div>
-          <button
-            type="button"
-            aria-expanded={showMap}
-            onClick={() => setShowMap(!showMap)}
-            className="min-h-9 text-xs font-semibold text-violet"
-          >
-            {showMap ? "Hide local map" : "Map this local connection"}
-          </button>
-          {showMap && <LocalRouteMap route={route} />}
-        </div>
+          <MapPin size={13} />
+          {showMap ? "Hide local map" : "Show this connection on map"}
+        </button>
       )}
+      {showMap && <LocalRouteMap route={route} />}
+      <details className="wv-source-notes">
+        <summary>Timetable & source information</summary>
+        <p>{connection.message}</p>
+        <a href={route.attributionUrl} target="_blank" rel="noreferrer">
+          {route.provider} <ArrowUpRight size={11} />
+        </a>
+        {route.attributions?.map((a) => (
+          <a key={a.url} href={a.url} target="_blank" rel="noreferrer">
+            {a.name} <ArrowUpRight size={11} />
+          </a>
+        ))}
+      </details>
     </div>
   );
 }
-function LocalConnectionBlock({ connection }: { connection: LocalConnection }) {
+function LocalConnectionBlock({
+  connection,
+  onShowMap,
+}: {
+  connection: LocalConnection;
+  onShowMap?: (id: string, route: LocalRoute) => void;
+}) {
+  const trouble = ["unresolved", "unavailable", "infeasible"].includes(
+    connection.status,
+  );
   return (
-    <div
-      className={`rounded-xl border p-4 ${connection.status === "infeasible" ? "border-red-200 bg-red-50" : "border-slate-200 bg-white"}`}
-    >
-      <p className="flex items-center gap-2 text-[10px] font-bold uppercase tracking-wider text-slate-600">
-        <Footprints size={13} />
-        {connection.kind === "first-mile"
-          ? "01 / Leave your door"
-          : connection.kind === "last-mile"
-            ? "Final / Reach your destination"
-            : "Transfer / Make your connection"}
-      </p>
-      <p className="mt-2 text-xs font-semibold text-slate-800">
-        {connection.from} → {connection.to}
-      </p>
+    <div className={`wv-local-connection ${trouble ? "needs-check" : ""}`}>
+      <div className="wv-connection-heading">
+        <span className="wv-connection-icon">
+          <Footprints size={15} />
+        </span>
+        <div>
+          <span className="wv-eyebrow">
+            {connection.kind === "first-mile"
+              ? "First mile"
+              : connection.kind === "last-mile"
+                ? "Last mile"
+                : "Connection"}
+          </span>
+          <h4>
+            {connection.kind === "first-mile"
+              ? "Get to your departure station"
+              : connection.kind === "last-mile"
+                ? "Reach your final destination"
+                : connection.status === "stay-on-board"
+                  ? "Stay on the same train"
+                  : "Make your connection"}
+          </h4>
+        </div>
+      </div>
       {connection.arriveBy && (
-        <p className="mt-1 text-[11px] text-slate-600">
-          Be there by {time(connection.arriveBy)} IST · boarding allowance
-          included
+        <p className="wv-arrive-by">
+          Be at the station by <strong>{time(connection.arriveBy)} IST</strong>
         </p>
       )}
-      <p className="mt-2 text-xs leading-5 text-slate-600">
-        {connection.message}
-      </p>
-      {connection.routes[0] && <RouteOption route={connection.routes[0]} />}{" "}
+      {trouble && <p className="wv-connection-warning">{connection.message}</p>}
+      {!connection.routes.length && !trouble && (
+        <p className="wv-arrive-by">{connection.message}</p>
+      )}
+      {connection.routes[0] && (
+        <RouteOption
+          route={connection.routes[0]}
+          connection={connection}
+          onShowMap={onShowMap}
+        />
+      )}
       {connection.routes.length > 1 && (
-        <details className="mt-3">
-          <summary className="cursor-pointer text-xs font-medium text-violet">
+        <details className="wv-other-options">
+          <summary>
             {connection.routes.length - 1} other local option
             {connection.routes.length > 2 ? "s" : ""}
           </summary>
-          {connection.routes.slice(1).map((r, i) => (
-            <RouteOption key={i} route={r} />
+          {connection.routes.slice(1).map((route, i) => (
+            <RouteOption
+              key={i}
+              route={route}
+              connection={connection}
+              onShowMap={onShowMap}
+            />
           ))}
         </details>
       )}
@@ -203,11 +256,13 @@ export default function JourneyDoorDetails({
   preferences = { boardingBufferMin: 30 },
   initialOverrides = {},
   onPlanChange,
+  onShowMap,
 }: {
   journey: AnnotatedJourney;
   date: string;
   preferences?: DoorPreferences;
   initialOverrides?: Record<string, DoorPoint>;
+  onShowMap?: (connectionId: string, route: LocalRoute) => void;
   onPlanChange?: (
     plan: DoorPlan | undefined,
     overrides: Record<string, DoorPoint>,
@@ -239,6 +294,7 @@ export default function JourneyDoorDetails({
     queryKey: ["journey-door-details", body],
     initialData: Object.keys(overrides).length ? undefined : journey.doorPlan,
     staleTime: 300000,
+    placeholderData: (previous: DoorPlan | undefined) => previous,
     retry: false,
     refetchOnWindowFocus: false,
     queryFn: async ({ signal }) => {
@@ -257,17 +313,28 @@ export default function JourneyDoorDetails({
     first = plan?.connections.find((c) => c.kind === "first-mile"),
     last = plan?.connections.find((c) => c.kind === "last-mile");
   useEffect(() => {
-    onPlanChange?.(query.data, overrides, query.isFetching);
-  }, [query.data, overrides, query.isFetching, onPlanChange]);
+    onPlanChange?.(
+      query.isPlaceholderData || query.error ? undefined : query.data,
+      overrides,
+      query.isFetching || query.isPlaceholderData,
+    );
+  }, [
+    query.data,
+    overrides,
+    query.isFetching,
+    query.isPlaceholderData,
+    query.error,
+    onPlanChange,
+  ]);
   return (
     <section aria-label="Complete journey timeline">
       <div className="mb-5 flex items-center justify-between gap-3">
         <h3 className="text-sm font-bold text-slate-900">The whole journey</h3>
         <span className="text-[10px] text-slate-600">All times IST</span>
       </div>
-      {query.isPending && (
+      {query.isFetching && (
         <p role="status" className="mb-4 text-xs text-slate-600">
-          Checking local routes and access guidance…
+          Updating local routes and access guidance…
         </p>
       )}
       {query.error && (
@@ -285,7 +352,7 @@ export default function JourneyDoorDetails({
       <ol className="wayvaya-timeline">
         {first && (
           <li className="wayvaya-timeline-step">
-            <LocalConnectionBlock connection={first} />
+            <LocalConnectionBlock connection={first} onShowMap={onShowMap} />
           </li>
         )}
         {journey.legs.map((leg, i) => {
@@ -302,90 +369,96 @@ export default function JourneyDoorDetails({
               Date.parse(date + "T00:00:00+05:30") + leg.arrAbsMin * 60000,
             ).toISOString();
           return (
-            <li key={i} className="wayvaya-timeline-step">
-              <div className="rounded-xl border border-violet-200 bg-white p-4">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <p className="flex items-center gap-2 text-xs font-bold text-slate-900">
-                    <span className="rounded-lg bg-violet-50 p-2 text-violet">
-                      <Icon size={16} />
-                    </span>
-                    {leg.trainName}{" "}
-                    <span className="font-normal text-slate-600">
-                      {leg.trainNo}
-                    </span>
-                  </p>
-                  <span
-                    className={`rounded-full px-2 py-1 text-[10px] font-medium ${leg.availability?.category === "AVAILABLE" ? "bg-emerald-50 text-emerald-800" : "bg-amber-50 text-amber-900"}`}
-                  >
-                    {leg.availability?.rawStatus || "Availability unknown"}
+            <Fragment key={i}>
+              <li className="wayvaya-timeline-step wv-train-step">
+                <div className="wv-train-heading">
+                  <span className="wv-train-icon">
+                    <Icon size={17} />
                   </span>
-                </div>
-                <div className="mt-4 grid gap-3 text-xs sm:grid-cols-2">
                   <div>
-                    <p className="font-semibold text-slate-800">
-                      {time(departure)}
-                    </p>
-                    <p className="mt-1 text-slate-600">
-                      {from?.label || leg.boardingStation || leg.from}
+                    <span className="wv-eyebrow">
+                      SERVICE {i + 1} · {leg.trainNo}
+                    </span>
+                    <h4>{leg.trainName}</h4>
+                  </div>
+                  <AvailabilityPill leg={leg} />
+                </div>
+                <div className="wv-rail-stops">
+                  <div>
+                    <time>{time(departure)}</time>
+                    <i />
+                    <p>
+                      <strong>
+                        {from?.label || leg.boardingStation || leg.from}
+                      </strong>
+                      <small>
+                        Board here · {leg.boardingStation || leg.from}
+                      </small>
                     </p>
                   </div>
                   <div>
-                    <p className="font-semibold text-slate-800">
-                      {time(arrival)}
-                    </p>
-                    <p className="mt-1 text-slate-600">
-                      {to?.label || leg.deboardingStation || leg.to}
+                    <time>{time(arrival)}</time>
+                    <i />
+                    <p>
+                      <strong>
+                        {to?.label || leg.deboardingStation || leg.to}
+                      </strong>
+                      <small>
+                        Alight here · {leg.deboardingStation || leg.to}
+                      </small>
                     </p>
                   </div>
                 </div>
                 {leg.isSameTrainSplit && (
-                  <p className="mt-3 text-xs text-violet">
-                    Same-train ticket split: keep both tickets and check seat
-                    changes.
+                  <p className="wv-ticket-tip">
+                    Separate ticket for this section. Stay on board and check
+                    whether your seat changes.
                   </p>
                 )}
                 {leg.boardingStation && leg.boardingStation !== leg.from && (
-                  <p className="mt-3 text-xs leading-5 text-amber-900">
-                    Ticket origin is {leg.from}; actual boarding is{" "}
-                    {leg.boardingStation}. Confirm the permitted boarding-point
-                    change with your booking provider.
+                  <p className="wv-ticket-tip">
+                    Ticket origin: {leg.from}. Actual boarding:{" "}
+                    {leg.boardingStation}. Confirm the boarding-point change
+                    with the provider.
                   </p>
                 )}
                 {leg.deboardingStation && leg.deboardingStation !== leg.to && (
-                  <p className="mt-3 text-xs leading-5 text-amber-900">
-                    Ticket destination is {leg.to}; planned alighting is{" "}
-                    {leg.deboardingStation}. Confirm the longer ticket and
-                    actual stop with your booking provider.
+                  <p className="wv-ticket-tip">
+                    Ticket destination: {leg.to}. Planned alighting:{" "}
+                    {leg.deboardingStation}. Confirm the longer ticket with the
+                    provider.
                   </p>
                 )}
-                <div className="mt-4 flex flex-wrap gap-2">
-                  {getLegBookingOptions(leg, date).map((p) => (
+                <div className="wv-booking-links">
+                  {getLegBookingOptions(leg, date).map((provider) => (
                     <a
-                      key={p.id}
-                      href={p.url}
+                      key={provider.id}
+                      href={provider.url}
                       target="_blank"
                       rel="noreferrer"
-                      className="wayvaya-button-secondary"
                     >
-                      Open {p.name}
-                      <ArrowUpRight size={12} />
+                      {provider.name}
+                      <ArrowUpRight size={11} />
                     </a>
                   ))}
                 </div>
                 {from && <StopNotes stop={from} />}{" "}
-                {to && to.code !== from?.code && <StopNotes stop={to} />}
-              </div>
+                {to && <StopNotes stop={to} />}
+              </li>
               {transfer && (
-                <div className="mt-4">
-                  <LocalConnectionBlock connection={transfer} />
-                </div>
+                <li className="wayvaya-timeline-step">
+                  <LocalConnectionBlock
+                    connection={transfer}
+                    onShowMap={onShowMap}
+                  />
+                </li>
               )}
-            </li>
+            </Fragment>
           );
         })}
         {last && (
           <li className="wayvaya-timeline-step">
-            <LocalConnectionBlock connection={last} />
+            <LocalConnectionBlock connection={last} onShowMap={onShowMap} />
           </li>
         )}
       </ol>
