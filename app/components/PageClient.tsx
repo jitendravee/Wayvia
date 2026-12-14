@@ -1,4 +1,5 @@
 "use client";
+/* eslint-disable react-hooks/set-state-in-effect -- Hydrate the existing share-link search contract once on mount. */
 import { useEffect, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import SearchForm, {
@@ -6,7 +7,6 @@ import SearchForm, {
   SearchFormValues,
 } from "../components/SearchForm";
 import { StopEntry } from "../components/JourneyStopsForm";
-import NarrativeBanner from "../components/NarrativeBanner";
 import SearchProgressLoader from "../components/SearchProgressLoader";
 import MultiLegResults from "../components/MultiLegResults";
 import {
@@ -14,8 +14,13 @@ import {
   FilterState,
   TransportFilter,
 } from "../components/filters";
-import { SearchResponse, MultiSearchResponse, TripLeg } from "../types";
+import { MultiSearchResponse, TripLeg } from "../types";
 import { todayIso } from "@/lib/date";
+import { plannedJourney } from "@/lib/query/plannedJourney";
+import CoveragePanel from "./CoveragePanel";
+import ActiveTrips from "./ActiveTrips";
+import { Route } from "lucide-react";
+import "../styles/planner.css";
 const PAGE_SIZE = 10;
 
 export function PageInner() {
@@ -104,108 +109,66 @@ export function PageInner() {
       params.set("transport", activeTransport);
     }
 
+    const deadline = setTimeout(
+      () =>
+        abortController.abort(
+          new DOMException("Search timed out", "TimeoutError"),
+        ),
+      90000,
+    );
     try {
-      let receivedComplete = false;
-
-      // Try streaming endpoint for realtime status updates
-      try {
-        const res = await fetch(`/api/search/stream?${params}`, {
-          signal: abortController.signal,
-        });
-        if (res.ok && res.body) {
-          const reader = res.body.getReader();
-          const decoder = new TextDecoder();
-          let buffer = "";
-
-          while (true) {
-            if (abortController.signal.aborted) return;
-            const { value, done } = await reader.read();
-            if (done) break;
-            buffer += decoder.decode(value, { stream: true });
-
-            const parts = buffer.split("\n\n");
-            buffer = parts.pop() ?? "";
-
-            for (const part of parts) {
-              if (abortController.signal.aborted) return;
-              const line = part.trim();
-              if (line.startsWith("data:")) {
-                try {
-                  const data = JSON.parse(line.slice(5).trim());
-                  if (data.error) {
-                    throw new Error(data.error);
-                  }
-                  if (data.complete && data.result) {
-                    receivedComplete = true;
-                    setProgressState({
-                      step: 4,
-                      liveDetail: "Finalizing and ranking best combinations...",
-                    });
-                    // Brief fluid pause so user perceives the completed state
-                    await new Promise((r) => setTimeout(r, 350));
-                    if (abortController.signal.aborted) return;
-                    setTripData({
-                      legs: [
-                        {
-                          from: effective.from,
-                          to: effective.to,
-                          date: effective.date,
-                        },
-                      ],
-                      results: [data.result],
-                    });
-                    setTripVersion((v) => v + 1);
-                    setLoading(false);
-                    return;
-                  } else if (typeof data.step === "number") {
-                    setProgressState({
-                      step: data.step,
-                      liveDetail: data.detail,
-                      hubs: data.hubs,
-                    });
-                  }
-                } catch {
-                  // ignore malformed JSON chunk
-                }
-              }
-            }
-          }
-        }
-      } catch (streamErr) {
-        if (abortController.signal.aborted) return;
-        console.warn(
-          "Streaming search failed, falling back to standard API:",
-          streamErr,
-        );
-      }
-
-      if (abortController.signal.aborted) return;
-
-      if (!receivedComplete) {
-        const fallbackRes = await fetch(`/api/search?${params}`, {
-          signal: abortController.signal,
-        });
-        const json: SearchResponse = await fallbackRes.json();
-        if (abortController.signal.aborted) return;
-        if (!fallbackRes.ok)
-          throw new Error(
-            json.error || `Request failed (${fallbackRes.status})`,
-          );
-        setTripData({
-          legs: [
-            { from: effective.from, to: effective.to, date: effective.date },
-          ],
-          results: [json],
-        });
-        setTripVersion((v) => v + 1);
-        setLoading(false);
-      }
-    } catch (err: unknown) {
-      if (err instanceof DOMException && err.name === "AbortError") {
+      const result = await plannedJourney(
+        {
+          from: effective.from,
+          to: effective.to,
+          date: effective.date,
+          travelClass: effective.travelClass,
+          quota: effective.quota,
+          maxHubs: effective.maxHubs,
+          maxConnections: effective.maxConnections,
+          page: targetPage,
+          pageSize: PAGE_SIZE,
+          modes: effective.modes,
+          transport: activeTransport,
+          door: effective.door,
+        },
+        abortController.signal,
+        (step, detail) => {
+          if (!abortController.signal.aborted)
+            setProgressState({ step, liveDetail: detail });
+        },
+      );
+      if (
+        abortController.signal.aborted ||
+        activeSearchAbortRef.current !== abortController
+      )
         return;
-      }
-      setError(err instanceof Error ? err.message : "Unknown error");
-      setLoading(false);
+      if (!result)
+        throw new Error("Search returned no response. Please try again.");
+      setTripData({
+        legs: [
+          { from: effective.from, to: effective.to, date: effective.date },
+        ],
+        results: [result],
+      });
+      setTripVersion((v) => v + 1);
+    } catch (err: unknown) {
+      if (activeSearchAbortRef.current !== abortController) return;
+      if (
+        abortController.signal.aborted &&
+        abortController.signal.reason?.name !== "TimeoutError"
+      )
+        return;
+      setError(
+        abortController.signal.reason?.name === "TimeoutError"
+          ? "Search took too long. Please try fewer connections or retry."
+          : err instanceof Error
+            ? err.message
+            : "Search failed. Please try again.",
+      );
+    } finally {
+      clearTimeout(deadline);
+      if (activeSearchAbortRef.current === abortController) setLoading(false);
     }
   }
 
@@ -215,6 +178,7 @@ export function PageInner() {
   async function doMultiSearch(
     legs: TripLeg[],
     transportOverride?: TransportFilter,
+    effective = form,
   ) {
     if (activeSearchAbortRef.current) {
       activeSearchAbortRef.current.abort();
@@ -228,23 +192,44 @@ export function PageInner() {
       const activeTransport = transportOverride ?? initialTransport;
       const params = new URLSearchParams({
         legs: JSON.stringify(legs),
-        class: form.travelClass,
-        quota: form.quota,
-        maxHubs: String(form.maxHubs),
-        maxConnections: String(form.maxConnections),
+        class: effective.travelClass,
+        quota: effective.quota,
+        maxHubs: String(effective.maxHubs),
+        maxConnections: String(effective.maxConnections),
         pageSize: String(PAGE_SIZE),
-        modes: form.modes.join(","),
+        modes: effective.modes.join(","),
       });
       if (activeTransport) {
         params.set("transport", activeTransport);
       }
-      const res = await fetch(`/api/search/multi?${params}`, {
-        signal: abortController.signal,
-      });
-      const json: MultiSearchResponse = await res.json();
+      await fetch("/api/v1/session", { signal: abortController.signal });
+      const results = await Promise.all(
+        legs.map((leg, i) =>
+          plannedJourney(
+            {
+              ...leg,
+              travelClass: effective.travelClass,
+              quota: effective.quota,
+              maxHubs: effective.maxHubs,
+              maxConnections: effective.maxConnections,
+              page: 1,
+              pageSize: PAGE_SIZE,
+              modes: effective.modes,
+              transport: activeTransport,
+              door: effective.door
+                ? {
+                    ...effective.door,
+                    includeFirstMile: i === 0,
+                    includeLastMile: i === legs.length - 1,
+                  }
+                : undefined,
+            },
+            abortController.signal,
+          ),
+        ),
+      );
+      const json: MultiSearchResponse = { legs, results };
       if (abortController.signal.aborted) return;
-      if (!res.ok)
-        throw new Error(json.error || `Request failed (${res.status})`);
       setTripData(json);
       setTripVersion((v) => v + 1);
     } catch (err: unknown) {
@@ -294,21 +279,27 @@ export function PageInner() {
               ? (transportRaw.toLowerCase() as TransportFilter)
               : null;
 
-          if (cls || quota || transport) {
-            setForm((f) => ({
-              ...f,
-              ...(cls ? { travelClass: cls.toUpperCase() } : {}),
-              ...(quota ? { quota: quota.toUpperCase() } : {}),
-              ...(transport === "train" ? { modes: ["train"] } : {}),
-            }));
-          }
+          const effective: SearchFormValues = {
+            ...form,
+            from: parsed[0].from,
+            to: parsed.at(-1)!.to,
+            date: parsed[0].date,
+            ...(cls ? { travelClass: cls.toUpperCase() } : {}),
+            ...(quota ? { quota: quota.toUpperCase() } : {}),
+            ...(transport === "train" ? { modes: ["train"] } : {}),
+          };
+          setForm(effective);
           if (transport) setInitialTransport(transport);
           setExtraStops(
             parsed
-              .slice(1)
-              .map((l, i) => ({ id: `url-${i}`, to: l.to, date: l.date })),
+              .slice(0, -1)
+              .map((l, i) => ({
+                id: `url-${i}`,
+                to: l.to,
+                date: parsed[i + 1].date,
+              })),
           );
-          doMultiSearch(parsed, transport ?? undefined);
+          doMultiSearch(parsed, transport ?? undefined, effective);
           return;
         }
       } catch {
@@ -367,8 +358,23 @@ export function PageInner() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   return (
-    <main className="mx-auto md:mx-10 px-5 pb-24 pt-10 sm:px-6">
+    <main className="wayvaya-planner mx-auto max-w-[1480px] px-4 pb-16 pt-6 sm:px-7 lg:px-9">
+      <header className="wv-planner-heading">
+        <div>
+          <span className="wv-eyebrow">WAYVAYA / JOURNEY PLANNER</span>
+          <h1>A good journey starts with a seat.</h1>
+          <p>
+            Find available seats. Understand every connection. Get there your
+            way.
+          </p>
+        </div>
+        <span className="wv-heading-note">
+          <Route size={16} /> One trip. The whole way.
+        </span>
+      </header>
+      <ActiveTrips />
       <SearchForm
+        hasResults={!!tripData}
         values={form}
         onChange={setForm}
         filters={filters}
@@ -383,7 +389,7 @@ export function PageInner() {
       {error && (
         <div className="mb-5 rounded-lg border border-signal-red/30 border-l-4 border-l-signal-red bg-signal-red-soft/60 px-5 py-4">
           <div className="font-display text-[15px] font-semibold text-ink">
-            That search hit a snag — no worries, it&rsquo;s not you.
+            We couldn’t finish this search.
           </div>
           <div className="mt-1 text-[13px] leading-relaxed text-ink-muted">
             {error}
@@ -409,14 +415,16 @@ export function PageInner() {
           maxConnections={form.maxConnections}
           pageSize={PAGE_SIZE}
           initialTransport={initialTransport}
+          doorPreferences={form.door}
         />
       )}
-      <p className="mt-10 border-t border-border pt-5 text-[12px] leading-relaxed text-ink-dim">
-        Direct trains and junction-connection routes are always searched
-        together — never one only after the other looks thin. Seat availability
-        and fare come live from s.erail.in. Bus and flight results will slot in
-        as additional modes above once wired up, alongside the same train
-        alternatives shown here.
+      <div className="mt-8">
+        <CoveragePanel />
+      </div>
+      <p className="mt-6 text-xs leading-5 text-slate-600">
+        Schedules, availability and guidance have different sources and update
+        times. Check each journey’s coverage and confirm service details with
+        the operator before travelling.
       </p>
     </main>
   );

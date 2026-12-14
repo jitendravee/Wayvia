@@ -2,6 +2,7 @@ import { getRoute } from "../erail/client";
 import type { BetweenStationEntry, RouteStop } from "../erail/prettify";
 import type { Leg, JourneyCandidate } from "./types";
 import { DEFAULT_HUBS } from "./hubs";
+import { shiftOperatingDays } from "../journey/service-date";
 
 /** Cache train route stops by train number to avoid repeat lookups during search. */
 const routeStopCache = new Map<string, Promise<RouteStop[] | null>>();
@@ -32,7 +33,7 @@ function toMinutes(time: string): number {
 
 function withAbsoluteTimes(
   leg: Omit<Leg, "depAbsMin" | "arrAbsMin">,
-  dayOffset: number
+  dayOffset: number,
 ): Leg {
   const depMin = toMinutes(leg.departure);
   const travelMin = toMinutes(leg.travelTime);
@@ -41,20 +42,17 @@ function withAbsoluteTimes(
   return { ...leg, depAbsMin, arrAbsMin };
 }
 
-const MAJOR_JUNCTION_CODES = new Set(DEFAULT_HUBS.map((h) => h.code.toUpperCase()));
+const MAJOR_JUNCTION_CODES = new Set(
+  DEFAULT_HUBS.map((h) => h.code.toUpperCase()),
+);
 
 /**
  * Discovers same-train splits, origin extensions, and destination extensions
  * for direct trains running between `fromCode` and `toCode`.
  */
 export async function discoverStationExtensions(
-  fromCode: string,
-  toCode: string,
   directEntries: BetweenStationEntry[],
-  date: string
 ): Promise<JourneyCandidate[]> {
-  const fromUpper = fromCode.toUpperCase();
-  const toUpper = toCode.toUpperCase();
   const candidates: JourneyCandidate[] = [];
 
   // Limit processing to top 8 direct trains to keep latency bounded
@@ -65,24 +63,26 @@ export async function discoverStationExtensions(
     const t = entry.train_base;
     const sourceCode = (t.source_stn_code || "").toUpperCase();
     const destCode = (t.dstn_stn_code || "").toUpperCase();
+    const actualFrom = t.from_stn_code.toUpperCase(),
+      actualTo = t.to_stn_code.toUpperCase();
 
     // Origin Extension (Boarding Point Shift):
     // If the train originates earlier than `fromCode`, booking from `sourceCode`
     // with boarding point set to `fromCode` often accesses the massive General Quota pool.
-    if (sourceCode && sourceCode !== fromUpper) {
+    if (sourceCode && sourceCode !== actualFrom) {
       const originLeg: Omit<Leg, "depAbsMin" | "arrAbsMin"> = {
         mode: "train",
         source: "live",
         trainNo: t.train_no,
         trainName: t.train_name,
         from: sourceCode,
-        to: toUpper,
+        to: actualTo,
         departure: t.from_time,
         arrival: t.to_time,
         travelTime: t.travel_time,
         runningDays: t.running_days,
         bookingUrl: "https://www.irctc.co.in/nget/train-search",
-        boardingStation: fromUpper,
+        boardingStation: actualFrom,
       };
 
       candidates.push({
@@ -94,20 +94,20 @@ export async function discoverStationExtensions(
     // Destination Extension (Beyond Station Shift):
     // If the train terminates farther than `toCode`, booking to `destCode`
     // and alighting at `toCode` can bypass waitlisted intermediate quotas.
-    if (destCode && destCode !== toUpper) {
+    if (destCode && destCode !== actualTo) {
       const destLeg: Omit<Leg, "depAbsMin" | "arrAbsMin"> = {
         mode: "train",
         source: "live",
         trainNo: t.train_no,
         trainName: t.train_name,
-        from: fromUpper,
+        from: actualFrom,
         to: destCode,
         departure: t.from_time,
         arrival: t.to_time,
         travelTime: t.travel_time,
         runningDays: t.running_days,
         bookingUrl: "https://www.irctc.co.in/nget/train-search",
-        deboardingStation: toUpper,
+        deboardingStation: actualTo,
       };
 
       candidates.push({
@@ -125,10 +125,10 @@ export async function discoverStationExtensions(
     if (!stops || stops.length < 4) return [];
 
     const fromIdx = stops.findIndex(
-      (s) => s.source_stn_code.toUpperCase() === fromUpper
+      (s) => s.source_stn_code.toUpperCase() === t.from_stn_code.toUpperCase(),
     );
     const toIdx = stops.findIndex(
-      (s) => s.source_stn_code.toUpperCase() === toUpper
+      (s) => s.source_stn_code.toUpperCase() === t.to_stn_code.toUpperCase(),
     );
 
     // Ensure `from` occurs before `to` along the route
@@ -155,17 +155,30 @@ export async function discoverStationExtensions(
 
     for (const { stop } of bestSplits) {
       const splitCode = stop.source_stn_code.toUpperCase();
-      const splitName = stop.source_stn_name || splitCode;
 
+      const startDay = Number(stops[fromIdx].day),
+        splitDay = Number(stop.day),
+        endDay = Number(stops[toIdx].day);
+      if (
+        !Number.isFinite(startDay) ||
+        !Number.isFinite(splitDay) ||
+        !Number.isFinite(endDay) ||
+        startDay < 1 ||
+        splitDay < startDay ||
+        endDay < splitDay
+      )
+        continue;
       const leg1DepMin = toMinutes(t.from_time);
-      const splitArrMin = toMinutes(stop.arrive || stop.depart);
-      let leg1TravelMin = splitArrMin - leg1DepMin;
-      if (leg1TravelMin < 0) leg1TravelMin += 1440;
+      const splitArrMin =
+        (splitDay - startDay) * 1440 + toMinutes(stop.arrive || stop.depart);
+      const leg1TravelMin = splitArrMin - leg1DepMin;
 
-      const leg2DepMin = toMinutes(stop.depart || stop.arrive);
-      const leg2ArrMin = toMinutes(t.to_time);
-      let leg2TravelMin = leg2ArrMin - leg2DepMin;
-      if (leg2TravelMin < 0) leg2TravelMin += 1440;
+      const leg2DepMin =
+        (splitDay - startDay) * 1440 + toMinutes(stop.depart || stop.arrive);
+      const leg2ArrMin = (endDay - startDay) * 1440 + toMinutes(t.to_time);
+      const leg2TravelMin = leg2ArrMin - leg2DepMin;
+      if (leg1TravelMin <= 0 || leg2TravelMin <= 0 || leg2DepMin < splitArrMin)
+        continue;
 
       const formatHHMM = (min: number) => {
         const h = Math.floor(min / 60);
@@ -178,7 +191,7 @@ export async function discoverStationExtensions(
         source: "live",
         trainNo: t.train_no,
         trainName: t.train_name,
-        from: fromUpper,
+        from: t.from_stn_code.toUpperCase(),
         to: splitCode,
         departure: t.from_time,
         arrival: stop.arrive || stop.depart,
@@ -196,13 +209,16 @@ export async function discoverStationExtensions(
         trainNo: t.train_no,
         trainName: t.train_name,
         from: splitCode,
-        to: toUpper,
+        to: t.to_stn_code.toUpperCase(),
         departure: stop.depart || stop.arrive,
         arrival: t.to_time,
         travelTime: formatHHMM(leg2TravelMin),
-        runningDays: t.running_days,
-        depAbsMin: leg1.arrAbsMin, // On the same train, zero transfer time!
-        arrAbsMin: leg1.arrAbsMin + leg2TravelMin,
+        runningDays: shiftOperatingDays(
+          t.running_days,
+          Math.floor(leg2DepMin / 1440),
+        ),
+        depAbsMin: leg2DepMin,
+        arrAbsMin: leg2ArrMin,
         bookingUrl: "https://www.irctc.co.in/nget/train-search",
         isSameTrainSplit: true,
       };
@@ -227,4 +243,3 @@ export async function discoverStationExtensions(
 
   return candidates;
 }
-

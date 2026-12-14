@@ -46,7 +46,7 @@ const EXTRA_COORDS: StationCoord[] = [
   { code: "BIRD", name: "Bhivandi Road", lat: 19.28, lon: 73.06 },
   { code: "VAPI", name: "Vapi", lat: 20.37, lon: 72.91 },
   { code: "BL", name: "Valsad", lat: 20.6, lon: 72.93 },
-  { code: "CYI", name: "Chandlodiya", lat: 23.09, lon: 72.58 },
+  { code: "CLDY", name: "Chandlodiya", lat: 23.09, lon: 72.58 },
 ];
 
 const CITY_COORDS: { name: string; aliases: string[]; lat: number; lon: number }[] = [
@@ -221,7 +221,7 @@ export const METRO_CLUSTERS: Record<string, { city: string; stations: string[] }
   },
   AHMEDABAD: {
     city: "Ahmedabad",
-    stations: ["ADI", "SBT", "GER", "CLDY", "CYI"],
+    stations: ["ADI", "SBT", "GER", "CLDY"],
   },
   PUNE: {
     city: "Pune",

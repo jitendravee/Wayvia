@@ -1,0 +1,72 @@
+{
+  "version": 1,
+  "sources": [
+    {
+      "id": "delhi-buses",
+      "region": "Delhi NCR",
+      "kind": "gtfs",
+      "enabled": true,
+      "url": "https://dts-backend.transportstack.in/api/dataset/otd/download-file?agency=delhi-buses&category=static_gtfs&filename=delhi_buses_static_gtfs_v1.zip",
+      "publisher": "DTC / DIMTS via Delhi Transport Stack",
+      "provenance": "operator-catalogue",
+      "license": "Delhi Open Transit Data terms",
+      "licenseUrl": "https://dts-backend.transportstack.in/api/document/download/5/02fde801-a396-4463-a7ba-3dab62638f68",
+      "accuracy": "published-schedule",
+      "refreshHours": 24
+    },
+    {
+      "id": "mumbai-buses",
+      "region": "Mumbai metropolitan region",
+      "kind": "gtfs",
+      "enabled": true,
+      "url": "https://raw.githubusercontent.com/croyla/mumbai-gtfs/refs/heads/main/gtfs_compat.zip",
+      "publisher": "croyla / BLRTransit community feed for BEST, TMT, KDMT, NMMT and VVMT",
+      "provenance": "community",
+      "license": "MIT-0",
+      "licenseUrl": "https://github.com/croyla/mumbai-gtfs/blob/main/LICENSE",
+      "accuracy": "community-schedule",
+      "refreshHours": 24
+    },
+    {
+      "id": "pune-buses",
+      "region": "Pune and Pimpri-Chinchwad",
+      "kind": "gtfs",
+      "enabled": true,
+      "url": "https://raw.githubusercontent.com/croyla/pmpml-gtfs/refs/heads/main/pmpml_gtfs_compat.zip",
+      "publisher": "croyla / BLRTransit community feed derived from Apli-PMPML",
+      "provenance": "community",
+      "license": "MIT-0",
+      "licenseUrl": "https://github.com/croyla/pmpml-gtfs/blob/main/LICENSE",
+      "accuracy": "community-schedule",
+      "refreshHours": 24
+    },
+    {
+      "id": "bengaluru-metro",
+      "region": "Bengaluru",
+      "kind": "gtfs",
+      "enabled": true,
+      "url": "https://raw.githubusercontent.com/Vonter/bmrcl-gtfs/main/gtfs/bmrcl.zip",
+      "publisher": "Vonter community feed derived from BMRCL timetables",
+      "provenance": "community",
+      "license": "ODbL-1.0",
+      "licenseUrl": "https://github.com/Vonter/bmrcl-gtfs/blob/main/LICENSE",
+      "accuracy": "approximate-stop-times",
+      "note": "Unofficial feed. Intermediate timings are approximated; do not treat them as precise connection guarantees.",
+      "refreshHours": 24
+    },
+    {
+      "id": "delhi-metro",
+      "region": "Delhi NCR",
+      "kind": "gtfs",
+      "enabled": false,
+      "url": "https://dts-backend.transportstack.in/api/dataset/otd/download-file?agency=dmrc&category=static_gtfs&filename=dmrc_static_gtfs_v1.zip",
+      "publisher": "DMRC via Delhi Transport Stack",
+      "provenance": "operator-catalogue",
+      "license": "Delhi Open Transit Data terms",
+      "licenseUrl": "https://delhi.transportstack.in/data-services",
+      "accuracy": "published-schedule",
+      "note": "Catalogue feed expired in 2025; disabled pending a validated refresh.",
+      "refreshHours": 24
+    }
+  ]
+}

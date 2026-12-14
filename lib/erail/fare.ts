@@ -97,7 +97,7 @@ function cacheKey(trainNo: string, from: string, to: string): string {
 }
 
 /** Fetches (or returns cached) full fare table for one train leg — every class × {General, Tatkal}. */
-export async function fetchTrainFare(trainNo: string, from: string, to: string): Promise<TrainFareEntry[]> {
+export async function fetchTrainFare(trainNo: string, from: string, to: string, options: { signal?: AbortSignal; timeoutMs?: number } = {}): Promise<TrainFareEntry[]> {
   const key = cacheKey(trainNo, from, to);
   const cached = fareCache.get(key);
   if (cached && Date.now() - cached.fetchedAt < FARE_CACHE_TTL_MS) {
@@ -110,6 +110,7 @@ export async function fetchTrainFare(trainNo: string, from: string, to: string):
 
   try {
     const res = await fetch(url, {
+      signal: options.signal ? AbortSignal.any([options.signal, AbortSignal.timeout(options.timeoutMs ?? 3000)]) : AbortSignal.timeout(options.timeoutMs ?? 3000),
       headers: {
         accept: "text/html",
         referer: "https://erail.in/",
@@ -125,7 +126,7 @@ export async function fetchTrainFare(trainNo: string, from: string, to: string):
     fareCache.set(key, { entries, fetchedAt: Date.now() });
     return entries;
   } catch (err) {
-    console.error(`[erail fare] fetch failed for ${trainNo} ${from}->${to}:`, err);
+    if (!options.signal?.aborted) console.warn(`[erail fare] unavailable for ${trainNo} ${from}->${to}:`, err instanceof Error ? err.name : "request failed");
     return [];
   }
 }
@@ -134,31 +135,49 @@ export async function fetchTrainFare(trainNo: string, from: string, to: string):
  * Fetches fare tables for many legs at once, deduped by (trainNo, from,
  * to) and capped at a small concurrency so a search with hundreds of
  * candidate journeys doesn't fire hundreds of parallel requests at
- * erail.in — most candidates reuse the same handful of physical train legs
- * anyway (e.g. the same PUNE->KYN service appears across dozens of
- * different multi-hub candidates), so the dedup alone does most of the
- * work before concurrency limiting even matters.
+ * erail.in. Deduplication alone is insufficient on large multi-hub searches:
+ * use cached tables, at most 20 new requests, a 3-second individual timeout,
+ * and a 6-second overall budget. Missing tables leave the existing batch
+ * estimate / unknown-fare fallback in place; route candidates are not removed.
  */
 export async function fetchTrainFares(
   legs: { trainNo: string; from: string; to: string }[],
-  concurrency = 5
+  concurrency = 5,
+  options: { budgetMs?: number; maxRequests?: number } = {}
 ): Promise<Map<string, TrainFareEntry[]>> {
   const unique = new Map<string, { trainNo: string; from: string; to: string }>();
   for (const leg of legs) {
     unique.set(cacheKey(leg.trainNo, leg.from, leg.to), leg);
   }
-  const queue = [...unique.entries()];
   const result = new Map<string, TrainFareEntry[]>();
+  const uncached: [string, { trainNo: string; from: string; to: string }][] = [];
+  for (const [key, leg] of unique) {
+    const cached = fareCache.get(key);
+    if (cached && Date.now() - cached.fetchedAt < FARE_CACHE_TTL_MS) result.set(key, cached.entries);
+    else uncached.push([key, leg]);
+  }
+  const queue = uncached.slice(0, options.maxRequests ?? 20);
+  const budgetMs = options.budgetMs ?? 6000;
+  if (!queue.length || budgetMs <= 0) return result;
+  const started = Date.now();
+  const controller = new AbortController();
+  const deadline = setTimeout(() => controller.abort(), budgetMs);
+  console.info(`[erail fare] ${unique.size} unique legs; ${result.size} cached; checking at most ${queue.length} fare pages within ${budgetMs}ms`);
 
   let cursor = 0;
   async function worker() {
-    while (cursor < queue.length) {
+    while (cursor < queue.length && !controller.signal.aborted) {
       const [key, leg] = queue[cursor++];
-      const entries = await fetchTrainFare(leg.trainNo, leg.from, leg.to);
+      const entries = await fetchTrainFare(leg.trainNo, leg.from, leg.to, { signal: controller.signal });
       if (entries.length > 0) result.set(key, entries);
     }
   }
 
-  await Promise.all(Array.from({ length: Math.min(concurrency, queue.length) }, worker));
+  try {
+    await Promise.all(Array.from({ length: Math.min(Math.max(1, concurrency), queue.length) }, worker));
+  } finally {
+    clearTimeout(deadline);
+    console.info(`[erail fare] completed in ${Date.now() - started}ms; ${result.size}/${unique.size} tables available; remaining fares use batch estimates or stay unknown`);
+  }
   return result;
 }

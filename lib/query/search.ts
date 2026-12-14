@@ -1,6 +1,8 @@
 "use client";
 
 import { useQuery, keepPreviousData } from "@tanstack/react-query";
+import { plannedJourney } from "./plannedJourney";
+import type { DoorPreferences } from "../door-to-door/types";
 import type { Mode, SearchResponse } from "@/app/types";
 import type {
   ConnectionFilter,
@@ -20,6 +22,7 @@ import type {
  * for a different filter/page from its cache.
  */
 export interface SearchParams {
+  door?: DoorPreferences;
   from: string;
   to: string;
   date: string;
@@ -61,22 +64,21 @@ export function buildSearchQuery(params: SearchParams): URLSearchParams {
     transport: params.transport,
   });
   if (params.maxFare !== null) qs.set("maxFare", String(params.maxFare));
-  if (params.maxDuration !== null) qs.set("maxDuration", String(params.maxDuration));
+  if (params.maxDuration !== null)
+    qs.set("maxDuration", String(params.maxDuration));
   return qs;
 }
 
-export async function fetchSearch(params: SearchParams): Promise<SearchResponse> {
-  const res = await fetch(`/api/search?${buildSearchQuery(params)}`);
-  const json: SearchResponse = await res.json();
-  if (!res.ok) {
-    throw new Error((json as unknown as { error?: string }).error ?? `Request failed (${res.status})`);
-  }
-  return json;
+export async function fetchSearch(
+  params: SearchParams,
+): Promise<SearchResponse> {
+  return plannedJourney(params);
 }
 
 /** Merges a leg's search-breadth params with its current FilterState + page into the one flat shape /api/search and the query key both need. */
 export function toSearchParams(
   base: {
+    door?: DoorPreferences;
     from: string;
     to: string;
     date: string;
@@ -88,16 +90,16 @@ export function toSearchParams(
     page: number;
     pageSize: number;
   },
-  filters: FilterState
+  filters: FilterState,
 ): SearchParams {
   const effectiveModes: Mode[] =
     filters.transport === "train"
       ? ["train"]
       : filters.transport === "bus"
-      ? ["bus"]
-      : filters.transport === "flight"
-      ? ["flight"]
-      : base.modes;
+        ? ["bus"]
+        : filters.transport === "flight"
+          ? ["flight"]
+          : base.modes;
 
   return {
     ...base,

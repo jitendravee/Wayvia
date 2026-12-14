@@ -1,7 +1,5 @@
 import { NextRequest } from "next/server";
 import { runJourneySearch, parseCommonParams } from "@/lib/searchJourney";
-import { getOrCreatePlace } from "@/lib/places/repository";
-import { DEFAULT_HUBS } from "@/lib/graph/hubs";
 
 export const dynamic = "force-dynamic";
 
@@ -56,119 +54,38 @@ export async function GET(req: NextRequest) {
 
   const encoder = new TextEncoder();
 
+  let closed = false;
   const stream = new ReadableStream({
     async start(controller) {
-      function send(event: ProgressEvent) {
-        try {
-          controller.enqueue(
-            encoder.encode(`data: ${JSON.stringify(event)}\n\n`)
-          );
-        } catch {
-          // Stream might be closed by client
-        }
-      }
-
+      const send = (event: ProgressEvent) => {
+        if (closed) return;
+        try { controller.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`)); } catch { closed = true; }
+      };
+      const close = () => { if (!closed) { closed = true; controller.close(); } };
+      const onAbort = () => close();
+      req.signal.addEventListener("abort", onAbort, { once: true });
+      let timer: ReturnType<typeof setTimeout> | undefined;
       try {
-        // Step 1: Checking direct routes
-        send({
-          step: 0,
-          id: "direct_routes",
-          label: "Checking direct routes",
-          detail: `Resolving stations & scanning direct routes between ${from.toUpperCase()} and ${to.toUpperCase()}...`,
-        });
-
-        // Resolve places
-        const [originPlace, destinationPlace] = await Promise.all([
-          getOrCreatePlace(from),
-          getOrCreatePlace(to),
+        send({ step: 0, id: "direct_routes", label: "Checking direct routes", detail: `Searching ${from} → ${to} on ${date}…` });
+        const result = await Promise.race([
+          runJourneySearch({
+            from, to, date, travelClass, quota, maxHubs, maxConnections, page, pageSize,
+            modes, sort, connections, confirmedOnly, departure, arrival, maxFare, maxDuration, transport,
+            onProgress: ({ step, detail }) => send({ step, id: ["direct_routes", "nearby_connections", "availability", "prices", "best_combination"][step] || "search", label: detail, detail }),
+          }),
+          new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("Search timed out. Please try fewer connections or retry.")), 75000); }),
         ]);
-
-        // Find relevant junction hubs between or near the route
-        const sampleHubs = DEFAULT_HUBS.slice(0, 5).map((h) => h.name.split(" ")[0]);
-
-        // Step 2: Checking nearby connections with actual junction nodes
-        send({
-          step: 1,
-          id: "nearby_connections",
-          label: "Checking nearby connections",
-          detail: `Scanning same-train splits, junction nodes (${sampleHubs.join(", ")}) & station extensions...`,
-          hubs: sampleHubs,
-        });
-
-        // Small yield so browser receives the progress packet
-        await new Promise((r) => setTimeout(r, 60));
-
-        // Step 3: Checking availability
-        send({
-          step: 2,
-          id: "availability",
-          label: "Checking availability",
-          detail: "Querying IRCTC live seat availability, sectional quotas & connecting buses...",
-        });
-
-        // Run the real search
-        const searchPromise = runJourneySearch({
-          from,
-          to,
-          date,
-          travelClass,
-          quota,
-          maxHubs,
-          maxConnections,
-          page,
-          pageSize,
-          modes,
-          sort,
-          connections,
-          confirmedOnly,
-          departure,
-          arrival,
-          maxFare,
-          maxDuration,
-          transport,
-        });
-
-        // Step 4: Comparing prices & schedules
-        send({
-          step: 3,
-          id: "prices",
-          label: "Comparing prices",
-          detail: "Analyzing fare splits, buffer layover times, transfer gaps & confirmed seats...",
-        });
-
-        const result = await searchPromise;
-
-        // Step 5: Finding the best combination
-        send({
-          step: 4,
-          id: "best_combination",
-          label: "Finding the best combination",
-          detail: "Ranking best match, same-train splits & multimodal options...",
-        });
-
-        // Final Complete Event with Full Data
-        send({
-          step: 5,
-          id: "complete",
-          label: "Complete",
-          detail: "Search complete",
-          complete: true,
-          result,
-        });
-
-        controller.close();
+        send({ step: 5, id: "complete", label: "Complete", detail: "Search complete", complete: true, result });
       } catch (err) {
         console.error("GET /api/search/stream error:", err);
-        send({
-          step: -1,
-          id: "error",
-          label: "Error",
-          detail: err instanceof Error ? err.message : "Search failed",
-          error: "Search failed. Please try again.",
-        });
-        controller.close();
+        send({ step: -1, id: "error", label: "Error", detail: "Search failed", error: err instanceof Error ? err.message : "Search failed. Please try again." });
+      } finally {
+        clearTimeout(timer);
+        req.signal.removeEventListener("abort", onAbort);
+        close();
       }
     },
+    cancel() { closed = true; },
   });
 
   return new Response(stream, {
@@ -176,6 +93,7 @@ export async function GET(req: NextRequest) {
       "Content-Type": "text/event-stream; charset=utf-8",
       "Cache-Control": "no-cache, no-transform",
       Connection: "keep-alive",
+      "X-Accel-Buffering": "no",
     },
   });
 }

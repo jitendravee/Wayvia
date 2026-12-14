@@ -23,6 +23,7 @@ export interface StopEntry {
 export const MAX_STOPS = 3;
 
 interface Props {
+  compact?: boolean;
   origin: string;
   onOriginChange: (code: string) => void;
   stops: StopEntry[];
@@ -91,6 +92,7 @@ function useResolvedPlaceName(placeId: string) {
 }
 
 export default function JourneyStopsForm({
+  compact = false,
   origin,
   onOriginChange,
   stops,
@@ -190,7 +192,7 @@ export default function JourneyStopsForm({
   const today = todayIso();
 
   return (
-    <div className="flex flex-col gap-3">
+    <div className={`flex flex-col gap-3 ${compact ? "wv-stops-compact" : ""}`}>
       {/* Row 0 — the primary From / To / Date pill, plus the CTA inline on desktop */}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:gap-4">
         <div className="min-w-0 flex-1">
@@ -230,7 +232,6 @@ export default function JourneyStopsForm({
           <StopRow
             key={stop.id}
             idPrefix={`${idPrefix}-${i}`}
-            stopNumber={i}
             from={stops[i - 1].to}
             to={stop.to}
             onToChange={(v) => setStop(i, { to: v })}
@@ -247,7 +248,9 @@ export default function JourneyStopsForm({
       })}
 
       {stops.length < MAX_STOPS && showAddStopHint && (
-        <div className="flex items-center gap-2 rounded-xl ">
+        <div
+          className={`flex items-center gap-2 rounded-xl ${compact ? "wv-add-stop" : ""}`}
+        >
           <button
             type="button"
             onClick={addStop}
@@ -320,26 +323,8 @@ function PrimaryRow({
   inputClassName: string;
   captionClassName: string;
 }) {
-  const dateInputRef = useRef<HTMLInputElement>(null);
-
-  function openDatePicker() {
-    const el = dateInputRef.current;
-    if (!el) return;
-    const withPicker = el as HTMLInputElement & { showPicker?: () => void };
-    if (typeof withPicker.showPicker === "function") {
-      try {
-        withPicker.showPicker();
-        return;
-      } catch {
-        /* fall through */
-      }
-    }
-    el.focus();
-    el.click();
-  }
-
   return (
-    <div className="flex flex-col divide-y divide-ink/10 sm:flex-row sm:items-center sm:divide-y-0">
+    <div className="wv-primary-fields flex flex-col divide-y divide-ink/10 sm:flex-row sm:items-center sm:divide-y-0">
       {/* From + swap + To */}
       <div className="flex flex-col divide-y divide-ink/10 pb-3 sm:flex-1 sm:flex-row sm:items-center sm:gap-3 sm:divide-y-0 sm:border-r sm:border-ink/10 sm:pb-0 sm:pr-4">
         <div className="flex items-end justify-between gap-2 pb-3 sm:flex-1 sm:items-center sm:pb-0">
@@ -427,7 +412,6 @@ function PrimaryRow({
 /** A chained stop row (B→C, C→D, ...) — a lighter echo of the primary row. Wraps gracefully on narrow screens instead of squishing. */
 function StopRow({
   idPrefix,
-  stopNumber,
   from,
   to,
   onToChange,
@@ -441,7 +425,6 @@ function StopRow({
   captionClassName,
 }: {
   idPrefix: string;
-  stopNumber: number;
   from: string;
   to: string;
   onToChange: (code: string) => void;

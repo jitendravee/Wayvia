@@ -1,6 +1,7 @@
 import type { RankedResults } from "./score";
-import type { AnnotatedJourney, RouteStop } from "./availability";
+import type { RouteStop } from "./availability";
 import type { Mode } from "./graph/types";
+import { buildLeadList } from "../app/components/filters";
 
 /** One entry on the "ways to get there" overview map — one labeled route, numbered and colored, with its full stop list ready to plot. */
 export interface MapOverviewEntry {
@@ -44,37 +45,18 @@ function colorFor(label: string): string {
  * app/components/filters.ts's `tagFor` already uses for individual journey
  * cards, so the map and the list always agree on what a route is called.
  */
-export function buildMapOverview(ranked: RankedResults | null): MapOverviewEntry[] {
+export function buildMapOverview(
+  ranked: RankedResults | null,
+): MapOverviewEntry[] {
   if (!ranked) return [];
 
-  const seen = new Set<AnnotatedJourney>();
-  const entries: { journey: AnnotatedJourney; label: string }[] = [];
-
-  function add(journey: AnnotatedJourney | null | undefined, label: string) {
-    if (!journey || seen.has(journey)) return;
-    seen.add(journey);
-    entries.push({ journey, label });
-  }
-
-  add(ranked.bestOverall, "BEST MATCH");
-  add(ranked.cheapest, "CHEAPEST");
-  add(ranked.fastest, "FASTEST");
-  add(ranked.easiest, "GOOD VALUE");
-  add(ranked.mostReliable, ranked.mostReliable.fullyConfirmed ? "FULLY CONFIRMED BACKUP" : "MOST RELIABLE");
-
-  // Surface one genuinely multimodal example (train+bus, train+flight, ...)
-  // even if it didn't win any of the categories above — it's the whole
-  // point of a multimodal planner, so it should always be visible on the
-  // overview map when one exists.
-  const multimodalPick = ranked.all.find((j) => j.modesUsed.length > 1);
-  add(multimodalPick, "MULTIMODAL");
-
-  // Fill remaining slots (up to 6 total) with the next-best alternatives so
-  // the map isn't just the single winning pick.
-  for (const alt of ranked.alternatives) {
-    if (entries.length >= 6) break;
-    add(alt, "ALTERNATIVE");
-  }
+  // Map ranks correspond to the same first cards, including availability grouping.
+  const entries = buildLeadList(ranked, 6)
+    .slice(0, 6)
+    .map(({ journey, tag }) => ({
+      journey,
+      label: tag === "Best overall" ? "BEST MATCH" : tag.toUpperCase(),
+    }));
 
   return entries.slice(0, 6).map(({ journey, label }, i) => ({
     id: `${label.toLowerCase().replace(/\s+/g, "-")}-${i}`,

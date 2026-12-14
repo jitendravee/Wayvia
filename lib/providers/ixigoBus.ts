@@ -4,11 +4,6 @@ import { ixigoGetBusList } from "./ixigo/client";
 import { resolveIxigoCity, IxigoCityMatch } from "./ixigo/cityResolve";
 import { mapIxigoServiceToLeg, setIxigoCityId } from "./ixigo/mapResponse";
 
-function isoToDDMMYYYY(iso: string): string {
-  const [y, m, d] = iso.split("-");
-  return `${d}-${m}-${y}`;
-}
-
 /**
  * ⚠️ UNCERTAIN — the exact request body GetBusList expects was never
  * captured, only its response was (see ixigo/types.ts). These field names
@@ -20,7 +15,11 @@ function isoToDDMMYYYY(iso: string): string {
  * Network tab for the GetBusList request — then this is the ONLY function
  * that needs to change; nothing else in the pipeline does.
  */
-function buildBusListRequest(src: IxigoCityMatch, dst: IxigoCityMatch, date: string) {
+function buildBusListRequest(
+  src: IxigoCityMatch,
+  dst: IxigoCityMatch,
+  date: string,
+) {
   return {
     source: src.label,
     sourceid: src.id,
@@ -47,8 +46,14 @@ function buildBusListRequest(src: IxigoCityMatch, dst: IxigoCityMatch, date: str
 export const ixigoBusProvider: ModeProvider = {
   mode: "bus",
   async search(from, to, date): Promise<Leg[]> {
-    const [src, dst] = await Promise.all([resolveIxigoCity(from), resolveIxigoCity(to)]);
-    if (!src || !dst) return []; // no ixigo coverage for one (or both) ends of this pair
+    if (process.env.IXIGO_CONTRACT_VERIFIED !== "1")
+      throw new Error("Ixigo contract unverified; connector disabled");
+    const [src, dst] = await Promise.all([
+      resolveIxigoCity(from),
+      resolveIxigoCity(to),
+    ]);
+    if (!src || !dst)
+      throw new Error("Ixigo could not resolve one of the endpoints");
 
     // Cache the resolved city IDs for booking URL generation
     setIxigoCityId(src.label, src.id);
@@ -59,7 +64,7 @@ export const ixigoBusProvider: ModeProvider = {
       raw = await ixigoGetBusList(buildBusListRequest(src, dst, date));
     } catch (err) {
       console.error(`ixigoBusProvider.search(${from} -> ${to}) failed:`, err);
-      return [];
+      throw err;
     }
 
     const services = raw.serviceDetailsList ?? [];

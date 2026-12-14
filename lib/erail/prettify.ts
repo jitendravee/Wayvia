@@ -10,6 +10,9 @@
  * format differs from what's assumed here.
  */
 
+import type { CheerioAPI } from "cheerio";
+import type { AnyNode } from "domhandler";
+
 export interface ParsedResult<T> {
   success: boolean;
   time_stamp: number;
@@ -72,9 +75,22 @@ export interface LiveStationEntry {
   time_at: string;
   detail: string;
 }
+export function providerWeekday(
+  DD: number | string,
+  MM: number | string,
+  YYYY: number | string,
+) {
+  return (
+    (new Date(Date.UTC(Number(YYYY), Number(MM) - 1, Number(DD))).getUTCDay() +
+      6) %
+    7
+  );
+}
 
 class Prettify {
-  BetweenStation(str: string): ParsedResult<BetweenStationEntry[] | string> | undefined {
+  BetweenStation(
+    str: string,
+  ): ParsedResult<BetweenStationEntry[] | string> | undefined {
     try {
       let obj: Partial<TrainBase> = {};
       const retval: Partial<ParsedResult<BetweenStationEntry[] | string>> = {};
@@ -101,7 +117,7 @@ class Prettify {
       }
       data = data.filter((el) => el != "");
       for (let i = 0; i < data.length; i++) {
-        let data1: string[] = data[i].split("~^");
+        const data1: string[] = data[i].split("~^");
         if (data1.length === 2) {
           let fields = data1[1].split("~");
           fields = fields.filter((el) => el != "");
@@ -136,11 +152,12 @@ class Prettify {
   }
 
   /** Maps a calendar date to erail's day-index convention used in running_days strings. */
-  getDayOnDate(DD: number | string, MM: number | string, YYYY: number | string): number {
-    const date = new Date(Number(YYYY), Number(MM), Number(DD));
-    const day =
-      date.getDay() >= 0 && date.getDay() <= 2 ? date.getDay() + 4 : date.getDay() - 3;
-    return day;
+  getDayOnDate(
+    DD: number | string,
+    MM: number | string,
+    YYYY: number | string,
+  ): number {
+    return providerWeekday(DD, MM, YYYY);
   }
 
   GetRoute(str: string): ParsedResult<RouteStop[]> | undefined {
@@ -173,11 +190,11 @@ class Prettify {
   }
 
   /** Requires a cheerio $ loaded from the station-live HTML page. */
-  LiveStation($: any): ParsedResult<LiveStationEntry[]> {
+  LiveStation($: CheerioAPI): ParsedResult<LiveStationEntry[]> {
     const arr: LiveStationEntry[] = [];
     let obj: Partial<LiveStationEntry> = {};
     const retval: Partial<ParsedResult<LiveStationEntry[]>> = {};
-    $(".name").each((_i: number, el: any) => {
+    $(".name").each((_i: number, el: AnyNode) => {
       obj.train_no = $(el).text().slice(0, 5);
       obj.train_name = $(el).text().slice(5).trim();
       obj.source_stn_name = $(el).next("div").text().split("→")[0]?.trim();
@@ -193,8 +210,8 @@ class Prettify {
     return retval as ParsedResult<LiveStationEntry[]>;
   }
 
-  PnrStatus(str: string): ParsedResult<any> {
-    const retval: Partial<ParsedResult<any>> = {};
+  PnrStatus(str: string): ParsedResult<unknown> {
+    const retval: Partial<ParsedResult<unknown>> = {};
     const pattern = /data\s*=\s*({.*?;)/;
     const match = str.match(pattern);
     if (!match) throw new Error("PNR data block not found in response");
@@ -203,7 +220,7 @@ class Prettify {
     retval.success = true;
     retval.time_stamp = Date.now();
     retval.data = data;
-    return retval as ParsedResult<any>;
+    return retval as ParsedResult<unknown>;
   }
 
   CheckTrain(str: string): ParsedResult<CheckTrainResult | string> | undefined {
@@ -211,7 +228,10 @@ class Prettify {
       const obj: Partial<CheckTrainResult> = {};
       const retval: Partial<ParsedResult<CheckTrainResult | string>> = {};
       const data = str.split("~~~~~~~~");
-      if (data[0] === "~~~~~Please try again after some time." || data[0] === "~~~~~Train not found") {
+      if (
+        data[0] === "~~~~~Please try again after some time." ||
+        data[0] === "~~~~~Train not found"
+      ) {
         retval.success = false;
         retval.time_stamp = Date.now();
         retval.data = data[0].replaceAll("~", "");

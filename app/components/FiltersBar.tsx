@@ -54,7 +54,7 @@ interface Props {
 }
 
 const SORT_OPTIONS: { key: SortKey; label: string }[] = [
-  { key: "best", label: "Best overall" },
+  { key: "best", label: "Available seats first" },
   { key: "cheapest", label: "Cheapest" },
   { key: "fastest", label: "Fastest" },
   { key: "fewestChanges", label: "Fewest changes" },
@@ -81,7 +81,7 @@ const CONNECTIONS_ALLOWED: { value: 1 | 2 | 3; label: string }[] = [
 ];
 
 const MAX_HUBS_MIN = 3;
-const MAX_HUBS_MAX = 60;
+const MAX_HUBS_MAX = 30;
 
 // filters.transport is a single-select TransportFilter ("any" | Mode |
 // "mixed"), not a multi-select list — this icon map is display-only, laid
@@ -176,10 +176,6 @@ function HubsSlider({
 }) {
   const [draft, setDraft] = useState(value);
 
-  useEffect(() => {
-    setDraft(value);
-  }, [value]);
-
   function commitIfChanged() {
     if (draft !== value) onCommit(draft);
   }
@@ -233,8 +229,8 @@ function MobileSheet({
 
   useEffect(() => {
     if (!open) {
-      setEntered(false);
-      return;
+      const reset=requestAnimationFrame(()=>setEntered(false));
+      return ()=>cancelAnimationFrame(reset);
     }
     const raf = requestAnimationFrame(() => setEntered(true));
     const prevOverflow = document.body.style.overflow;
@@ -507,7 +503,7 @@ export default function FiltersBar({
               onClick={() => set("confirmedOnly", !filters.confirmedOnly)}
               className="flex w-full items-center justify-between rounded-xl px-1 py-1 text-left"
             >
-              <span className="font-display text-[13.5px] font-medium text-ink">Fully confirmed only</span>
+              <span className="font-display text-[13.5px] font-medium text-ink">All legs available only</span>
               <span className={`relative h-5 w-9 shrink-0 rounded-full transition ${filters.confirmedOnly ? "bg-violet" : "bg-border"}`}>
                 <span
                   className={`absolute top-0.5 h-4 w-4 rounded-full bg-white shadow-sm transition-transform ${
@@ -586,7 +582,7 @@ export default function FiltersBar({
                 </div>
               </div>
 
-              <HubsSlider value={maxHubs} disabled={refining} onCommit={(next) => onRefine({ maxHubs: next })} />
+              <HubsSlider key={maxHubs} value={maxHubs} disabled={refining} onCommit={(next) => onRefine({ maxHubs: next })} />
             </div>
           </div>
         </FilterDropdown>
@@ -788,7 +784,7 @@ export default function FiltersBar({
             onClick={() => set("confirmedOnly", !filters.confirmedOnly)}
             className="flex w-full items-center justify-between rounded-xl border border-border-soft px-3 py-2.5 text-left"
           >
-            <span className="font-display text-[13.5px] font-medium text-ink">Fully confirmed only</span>
+            <span className="font-display text-[13.5px] font-medium text-ink">All legs available only</span>
             <span className={`relative h-5 w-9 shrink-0 rounded-full transition ${filters.confirmedOnly ? "bg-violet" : "bg-border"}`}>
               <span
                 className={`absolute top-0.5 h-4 w-4 rounded-full bg-white shadow-sm transition-transform ${
@@ -842,7 +838,7 @@ export default function FiltersBar({
         </SheetSection>
 
         <SheetSection label="Junctions to explore">
-          <HubsSlider value={maxHubs} disabled={refining} onCommit={(next) => onRefine({ maxHubs: next })} />
+          <HubsSlider key={maxHubs} value={maxHubs} disabled={refining} onCommit={(next) => onRefine({ maxHubs: next })} />
         </SheetSection>
       </MobileSheet>
     </>

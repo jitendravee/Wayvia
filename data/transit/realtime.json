@@ -1,0 +1,4 @@
+{
+  "sources": [],
+  "description": "Register permitted GTFS-Realtime sources here. Each source needs id, scheduleSourceId, enabled, url, and optional headerEnv mapping header names to server environment variable names. No live feed is enabled by default."
+}

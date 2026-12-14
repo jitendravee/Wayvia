@@ -21,9 +21,11 @@ export interface Leg {
   /** Minutes since the search date's midnight (day 0). Can exceed 1440 for overnight legs. */
   depAbsMin: number;
   arrAbsMin: number;
-  bookingUrl:string |null;
+  bookingUrl: string | null;
   /** "live" = real data (erail today). "mock" = placeholder data standing in until a real bus/flight API is wired up. Omitted defaults to "live". */
   source?: "live" | "mock";
+  boardingPoint?: import("../door-to-door/types").DoorPoint;
+  alightingPoint?: import("../door-to-door/types").DoorPoint;
   /**
    * Only set on legs built by a non-train ModeProvider (see lib/providers).
    * Since those providers generate their own price/seat data instead of
@@ -32,7 +34,10 @@ export interface Leg {
    * API integration can keep using this same field, or extend
    * annotateWithAvailability with its own lookup branch — either works.
    */
-  precomputed?: { availability: import("../erail/avl").AvlAvailability | null; fare: number | null };
+  precomputed?: {
+    availability: import("../erail/avl").AvlAvailability | null;
+    fare: number | null;
+  };
   /** When true, this leg is part of a same-train split where the passenger stays on the same train but holds two tickets. */
   isSameTrainSplit?: boolean;
   /**
@@ -66,7 +71,11 @@ export interface JourneyCandidate {
   /** Where the hub(s) for this candidate came from — static geo list, the live station directory, or real-route topology discovery. */
   hubSource?: "static" | "live" | "route-topology";
   /** Specialized alternate route type. */
-  extensionType?: "same_train_split" | "origin_extension" | "dest_extension" | "composite_gap";
+  extensionType?:
+    | "same_train_split"
+    | "origin_extension"
+    | "dest_extension"
+    | "composite_gap";
   /** Percentage of the total journey distance covered by confirmed transport (for composite struggle journeys). */
   coveragePercent?: number;
 }

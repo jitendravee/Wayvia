@@ -1,10 +1,24 @@
 import { getTrainsOnDate } from "../erail/client";
 import type { BetweenStationEntry } from "../erail/prettify";
-import { getLiveStations, getDiscoveredStations } from "../erail/stationDirectory";
-import { rankedCandidateHubs, ScoredHub, Hub, DEFAULT_HUBS, GeoPoint } from "./hubs";
+import {
+  getLiveStations,
+  getDiscoveredStations,
+} from "../erail/stationDirectory";
+import {
+  rankedCandidateHubs,
+  ScoredHub,
+  Hub,
+  DEFAULT_HUBS,
+  GeoPoint,
+} from "./hubs";
 import { discoverHubsFromRoutes, RouteDerivedHub } from "./dynamicHubs";
 import { discoverStationExtensions } from "./stationExtensions";
 import type { Leg, JourneyCandidate, PartialCoverage } from "./types";
+import {
+  collectRailConnections,
+  type CombinationStats,
+  type ConnectionGroup,
+} from "./rail-combinations";
 
 /**
  * erail.in's own timetable data doesn't come as a bulk download the way a
@@ -51,7 +65,9 @@ function toMinutes(time: string): number {
   return h * 60 + (m || 0);
 }
 
-function entryToLeg(entry: BetweenStationEntry): Omit<Leg, "depAbsMin" | "arrAbsMin"> {
+function entryToLeg(
+  entry: BetweenStationEntry,
+): Omit<Leg, "depAbsMin" | "arrAbsMin"> {
   const t = entry.train_base;
   return {
     mode: "train",
@@ -61,7 +77,7 @@ function entryToLeg(entry: BetweenStationEntry): Omit<Leg, "depAbsMin" | "arrAbs
     from: t.from_stn_code,
     to: t.to_stn_code,
     departure: t.from_time,
-    bookingUrl:"https://www.irctc.co.in/nget/train-search",
+    bookingUrl: "https://www.irctc.co.in/nget/train-search",
     arrival: t.to_time,
     travelTime: t.travel_time,
     runningDays: t.running_days,
@@ -69,7 +85,10 @@ function entryToLeg(entry: BetweenStationEntry): Omit<Leg, "depAbsMin" | "arrAbs
 }
 
 /** Attaches absolute minute offsets to a leg, assuming it departs on `dayOffset` (0 = search date). */
-function withAbsoluteTimes(leg: Omit<Leg, "depAbsMin" | "arrAbsMin">, dayOffset: number): Leg {
+function withAbsoluteTimes(
+  leg: Omit<Leg, "depAbsMin" | "arrAbsMin">,
+  dayOffset: number,
+): Leg {
   const depMin = toMinutes(leg.departure);
   const travelMin = toMinutes(leg.travelTime);
   const depAbsMin = dayOffset * 1440 + depMin;
@@ -111,6 +130,7 @@ export interface DiscoverOptions {
    * to a neutral 0.5 for every candidate. See lib/transport/train.ts's
    * trainMultiHopSearch, the only caller that currently sets these.
    */
+  onCombinationStats?: (stats: CombinationStats) => void;
   originCoords?: GeoPoint | null;
   destCoords?: GeoPoint | null;
 }
@@ -124,15 +144,21 @@ function isoToDDMMYYYY(iso: string): string {
 const THIN_RESULTS_THRESHOLD = 3;
 
 /** Direct trains between two stations, running on the given date, plus station extensions and same-train splits. */
-export async function directSearch(from: string, to: string, opts: DiscoverOptions): Promise<JourneyCandidate[]> {
+export async function directSearch(
+  from: string,
+  to: string,
+  opts: DiscoverOptions,
+): Promise<JourneyCandidate[]> {
   const date = isoToDDMMYYYY(opts.date);
   const result = await getTrainsOnDate(from, to, date);
   if (!result.success) return [];
   const entries = result.data as BetweenStationEntry[];
-  const direct = entries.map((e) => ({ legs: [withAbsoluteTimes(entryToLeg(e), 0)] }));
+  const direct = entries.map((e) => ({
+    legs: [withAbsoluteTimes(entryToLeg(e), 0)],
+  }));
 
   try {
-    const extensions = await discoverStationExtensions(from, to, entries, opts.date);
+    const extensions = await discoverStationExtensions(entries);
     return [...direct, ...extensions];
   } catch (err) {
     console.error("discoverStationExtensions error:", err);
@@ -180,44 +206,48 @@ interface HubLegPairResult {
 }
 
 /** Fetches from->hub and hub->to candidates for a batch of hubs, in parallel. */
-async function fetchHubLegPairs(from: string, to: string, hubs: ScoredHub[], date: string): Promise<HubLegPairResult[]> {
+async function fetchHubLegPairs(
+  from: string,
+  to: string,
+  hubs: ScoredHub[],
+  date: string,
+): Promise<HubLegPairResult[]> {
   return Promise.all(
     hubs.map(async (hub) => {
       const [leg1Result, leg2Result] = await Promise.all([
         getTrainsOnDate(from, hub.code, date),
-        getTrainsOnDate(hub.code, to, date),
+        getTrainsOnDate(hub.code, to, date, { includeAllDays: true }),
       ]);
-      const leg1s = leg1Result.success ? (leg1Result.data as BetweenStationEntry[]) : [];
-      const leg2s = leg2Result.success ? (leg2Result.data as BetweenStationEntry[]) : [];
+      const leg1s = leg1Result.success
+        ? (leg1Result.data as BetweenStationEntry[])
+        : [];
+      const leg2s = leg2Result.success
+        ? (leg2Result.data as BetweenStationEntry[])
+        : [];
       return { hub, leg1s, leg2s };
-    })
+    }),
   );
 }
 
 /** Builds feasible 1-connection candidates from already-fetched leg pairs, respecting transfer buffer/cap. */
-function connectLegPairs(
+async function connectLegPairs(
   legPairs: HubLegPairResult[],
   buffer: number,
   maxTransfer: number,
-  hubSource: JourneyCandidate["hubSource"]
-): JourneyCandidate[] {
-  const candidates: JourneyCandidate[] = [];
-  for (const { hub, leg1s, leg2s } of legPairs) {
-    for (const e1 of leg1s) {
-      const leg1 = withAbsoluteTimes(entryToLeg(e1), 0);
-      for (const e2 of leg2s) {
-        const rawLeg2 = entryToLeg(e2);
-        let leg2 = withAbsoluteTimes(rawLeg2, 0);
-        if (leg2.depAbsMin < leg1.arrAbsMin + buffer) {
-          leg2 = withAbsoluteTimes(rawLeg2, 1);
-        }
-        if (leg2.depAbsMin < leg1.arrAbsMin + buffer) continue;
-        if (leg2.depAbsMin - leg1.arrAbsMin > maxTransfer) continue;
-        candidates.push({ legs: [leg1, leg2], hub: hub.code, hubSource });
-      }
-    }
-  }
-  return candidates;
+  hubSource: JourneyCandidate["hubSource"],
+  opts: DiscoverOptions,
+): Promise<JourneyCandidate[]> {
+  return collectRailConnections(
+    legPairs.map(({ hub, leg1s, leg2s }) => ({
+      stages: [leg1s.map(entryToLeg), leg2s.map(entryToLeg)],
+      hub: hub.code,
+      hubSource,
+    })),
+    opts.date,
+    buffer,
+    maxTransfer,
+    { onStats: opts.onCombinationStats },
+  );
 }
 
 export interface HubSearchResult {
@@ -231,22 +261,35 @@ export interface HubSearchResult {
  * hub stations (static geo list + live directory, merged) and checking
  * whether the two legs actually connect in time.
  *
- * KNOWN SIMPLIFICATION: both legs are assumed to run on the same calendar
- * date's running-day pattern (i.e. if the connecting leg would actually
- * depart the next day, we don't re-check its running_days against the
- * shifted date). Fine for same-day connections; flag this if you extend
- * to journeys where the transfer crosses midnight and the connecting train
- * doesn't run every day.
+ * Connecting services retain all operating days; the shared search service validates
+ * each candidate against its actual boarding date after overnight shifts.
  */
-export async function hubSearch(from: string, to: string, opts: DiscoverOptions): Promise<HubSearchResult> {
+export async function hubSearch(
+  from: string,
+  to: string,
+  opts: DiscoverOptions,
+): Promise<HubSearchResult> {
   const date = isoToDDMMYYYY(opts.date);
   const buffer = opts.transferBufferMin ?? 45;
   const maxTransfer = opts.maxTransferMin ?? 8 * 60;
 
   const pool = await buildHubPool();
-  const hubs = rankedCandidateHubs(from, to, opts.maxHubs ?? 10, pool, opts.originCoords, opts.destCoords);
+  const hubs = rankedCandidateHubs(
+    from,
+    to,
+    opts.maxHubs ?? 10,
+    pool,
+    opts.originCoords,
+    opts.destCoords,
+  );
   const legPairs = await fetchHubLegPairs(from, to, hubs, date);
-  const candidates = connectLegPairs(legPairs, buffer, maxTransfer, "static");
+  const candidates = await connectLegPairs(
+    legPairs,
+    buffer,
+    maxTransfer,
+    "static",
+    opts,
+  );
 
   return { candidates, hubsExplored: hubs, legPairs };
 }
@@ -267,7 +310,7 @@ export async function getHubCandidates(
   to: string,
   maxHubs = 10,
   originCoords?: GeoPoint | null,
-  destCoords?: GeoPoint | null
+  destCoords?: GeoPoint | null,
 ): Promise<ScoredHub[]> {
   const pool = await buildHubPool();
   return rankedCandidateHubs(from, to, maxHubs, pool, originCoords, destCoords);
@@ -283,18 +326,30 @@ async function dynamicHubSearch(
   from: string,
   to: string,
   seedTrainNos: string[],
-  opts: DiscoverOptions
-): Promise<{ candidates: JourneyCandidate[]; hubsExplored: RouteDerivedHub[] }> {
+  opts: DiscoverOptions,
+): Promise<{
+  candidates: JourneyCandidate[];
+  hubsExplored: RouteDerivedHub[];
+}> {
   const date = isoToDDMMYYYY(opts.date);
   const buffer = opts.transferBufferMin ?? 45;
   const maxTransfer = opts.maxTransferMin ?? 8 * 60;
 
-  const dynamicHubs = await discoverHubsFromRoutes(from, to, seedTrainNos, { maxSeedTrains: 5, maxStopsPerTrain: 8 });
+  const dynamicHubs = await discoverHubsFromRoutes(from, to, seedTrainNos, {
+    maxSeedTrains: 5,
+    maxStopsPerTrain: 8,
+  });
   if (dynamicHubs.length === 0) return { candidates: [], hubsExplored: [] };
 
   const capped = dynamicHubs.slice(0, opts.maxHubs ?? 10);
   const legPairs = await fetchHubLegPairs(from, to, capped, date);
-  const candidates = connectLegPairs(legPairs, buffer, maxTransfer, "route-topology");
+  const candidates = await connectLegPairs(
+    legPairs,
+    buffer,
+    maxTransfer,
+    "route-topology",
+    opts,
+  );
 
   return { candidates, hubsExplored: capped };
 }
@@ -310,7 +365,7 @@ export async function twoHubSearch(
   to: string,
   hubs: ScoredHub[],
   opts: DiscoverOptions,
-  maxPairs = 6
+  maxPairs = 6,
 ): Promise<JourneyCandidate[]> {
   const date = isoToDDMMYYYY(opts.date);
   const buffer = opts.transferBufferMin ?? 45;
@@ -336,41 +391,30 @@ export async function twoHubSearch(
 
   const middleLegs = await Promise.all(
     pairs.map(async ({ a, b }) => {
-      const result = await getTrainsOnDate(a.code, b.code, date);
-      const entries = result.success ? (result.data as BetweenStationEntry[]) : [];
+      const result = await getTrainsOnDate(a.code, b.code, date, {
+        includeAllDays: true,
+      });
+      const entries = result.success
+        ? (result.data as BetweenStationEntry[])
+        : [];
       return { a, b, entries };
-    })
+    }),
   );
 
-  const candidates: JourneyCandidate[] = [];
-  for (const { a, b, entries } of middleLegs) {
-    if (entries.length === 0) continue;
-    const leg1s = leg1ByHub.get(a.code) ?? [];
-    const leg3s = leg3ByHub.get(b.code) ?? [];
-
-    for (const e1 of leg1s) {
-      const leg1 = withAbsoluteTimes(entryToLeg(e1), 0);
-      for (const e2raw of entries) {
-        let leg2 = withAbsoluteTimes(entryToLeg(e2raw), 0);
-        if (leg2.depAbsMin < leg1.arrAbsMin + buffer) leg2 = withAbsoluteTimes(entryToLeg(e2raw), 1);
-        if (leg2.depAbsMin < leg1.arrAbsMin + buffer) continue;
-        if (leg2.depAbsMin - leg1.arrAbsMin > maxTransfer) continue;
-
-        for (const e3raw of leg3s) {
-          let leg3 = withAbsoluteTimes(entryToLeg(e3raw), Math.floor(leg2.arrAbsMin / 1440));
-          if (leg3.depAbsMin < leg2.arrAbsMin + buffer) {
-            leg3 = withAbsoluteTimes(entryToLeg(e3raw), Math.floor(leg2.arrAbsMin / 1440) + 1);
-          }
-          if (leg3.depAbsMin < leg2.arrAbsMin + buffer) continue;
-          if (leg3.depAbsMin - leg2.arrAbsMin > maxTransfer) continue;
-
-          candidates.push({ legs: [leg1, leg2, leg3], hub: a.code, hub2: b.code, hubSource: "static" });
-        }
-      }
-    }
-  }
-
-  return candidates;
+  const groups: ConnectionGroup[] = middleLegs.map(({ a, b, entries }) => ({
+    stages: [
+      (leg1ByHub.get(a.code) || []).map(entryToLeg),
+      entries.map(entryToLeg),
+      (leg3ByHub.get(b.code) || []).map(entryToLeg),
+    ],
+    hub: a.code,
+    hub2: b.code,
+    hubSource: "static",
+  }));
+  return collectRailConnections(groups, opts.date, buffer, maxTransfer, {
+    maxCandidates: 8000,
+    onStats: opts.onCombinationStats,
+  });
 }
 
 /**
@@ -387,7 +431,7 @@ export async function threeHubSearch(
   to: string,
   hubs: ScoredHub[],
   opts: DiscoverOptions,
-  maxPerHop = 4
+  maxPerHop = 4,
 ): Promise<JourneyCandidate[]> {
   const date = isoToDDMMYYYY(opts.date);
   const buffer = opts.transferBufferMin ?? 45;
@@ -409,89 +453,74 @@ export async function threeHubSearch(
       top
         .filter((b) => b.code !== a.code)
         .map(async (b) => {
-          const result = await getTrainsOnDate(a.code, b.code, date);
-          const entries = result.success ? (result.data as BetweenStationEntry[]) : [];
+          const result = await getTrainsOnDate(a.code, b.code, date, {
+            includeAllDays: true,
+          });
+          const entries = result.success
+            ? (result.data as BetweenStationEntry[])
+            : [];
           return { a, b, entries };
-        })
-    )
+        }),
+    ),
   );
 
   // Second middle hop: hubB -> hubC, only for hubs with a usable leg4 (hubC -> to)
   // and only where the first middle hop actually produced something to build on.
-  const bWithLeg1s = new Set(abMiddle.filter((m) => m.entries.length > 0).map((m) => m.b.code));
+  const bWithLeg1s = new Set(
+    abMiddle.filter((m) => m.entries.length > 0).map((m) => m.b.code),
+  );
   const bcPairs = top.filter((b) => bWithLeg1s.has(b.code));
-  const cCandidates = top.filter((c) => (leg4ByHub.get(c.code) ?? []).length > 0);
+  const cCandidates = top.filter(
+    (c) => (leg4ByHub.get(c.code) ?? []).length > 0,
+  );
 
   const bcMiddle = await Promise.all(
     bcPairs.flatMap((b) =>
       cCandidates
         .filter((c) => c.code !== b.code)
         .map(async (c) => {
-          const result = await getTrainsOnDate(b.code, c.code, date);
-          const entries = result.success ? (result.data as BetweenStationEntry[]) : [];
+          const result = await getTrainsOnDate(b.code, c.code, date, {
+            includeAllDays: true,
+          });
+          const entries = result.success
+            ? (result.data as BetweenStationEntry[])
+            : [];
           return { b, c, entries };
-        })
-    )
+        }),
+    ),
   );
-  const bcByB = new Map<string, { c: ScoredHub; entries: BetweenStationEntry[] }[]>();
+  const bcByB = new Map<
+    string,
+    { c: ScoredHub; entries: BetweenStationEntry[] }[]
+  >();
   for (const { b, c, entries } of bcMiddle) {
     if (entries.length === 0) continue;
     if (!bcByB.has(b.code)) bcByB.set(b.code, []);
     bcByB.get(b.code)!.push({ c, entries });
   }
 
-  const candidates: JourneyCandidate[] = [];
-  for (const { a, b, entries: abEntries } of abMiddle) {
-    if (abEntries.length === 0) continue;
-    const leg1s = leg1ByHub.get(a.code) ?? [];
-    const bcOptions = bcByB.get(b.code) ?? [];
-    if (bcOptions.length === 0) continue;
-
-    for (const e1 of leg1s) {
-      const leg1 = withAbsoluteTimes(entryToLeg(e1), 0);
-      for (const e2raw of abEntries) {
-        let leg2 = withAbsoluteTimes(entryToLeg(e2raw), 0);
-        if (leg2.depAbsMin < leg1.arrAbsMin + buffer) leg2 = withAbsoluteTimes(entryToLeg(e2raw), 1);
-        if (leg2.depAbsMin < leg1.arrAbsMin + buffer) continue;
-        if (leg2.depAbsMin - leg1.arrAbsMin > maxTransfer) continue;
-
-        for (const { c, entries: bcEntries } of bcOptions) {
-          const leg4s = leg4ByHub.get(c.code) ?? [];
-          if (leg4s.length === 0) continue;
-
-          for (const e3raw of bcEntries) {
-            let leg3 = withAbsoluteTimes(entryToLeg(e3raw), Math.floor(leg2.arrAbsMin / 1440));
-            if (leg3.depAbsMin < leg2.arrAbsMin + buffer) {
-              leg3 = withAbsoluteTimes(entryToLeg(e3raw), Math.floor(leg2.arrAbsMin / 1440) + 1);
-            }
-            if (leg3.depAbsMin < leg2.arrAbsMin + buffer) continue;
-            if (leg3.depAbsMin - leg2.arrAbsMin > maxTransfer) continue;
-
-            for (const e4raw of leg4s) {
-              let leg4 = withAbsoluteTimes(entryToLeg(e4raw), Math.floor(leg3.arrAbsMin / 1440));
-              if (leg4.depAbsMin < leg3.arrAbsMin + buffer) {
-                leg4 = withAbsoluteTimes(entryToLeg(e4raw), Math.floor(leg3.arrAbsMin / 1440) + 1);
-              }
-              if (leg4.depAbsMin < leg3.arrAbsMin + buffer) continue;
-              if (leg4.depAbsMin - leg3.arrAbsMin > maxTransfer) continue;
-
-              candidates.push({
-                legs: [leg1, leg2, leg3, leg4],
-                hub: a.code,
-                hub2: b.code,
-                hub3: c.code,
-                hubSource: "static",
-              });
-              // Cap per (a,b,c) combo so one very well-served triple can't blow up the result set.
-              if (candidates.length >= 200) return candidates;
-            }
-          }
-        }
-      }
+  const groups: ConnectionGroup[] = [];
+  for (const { a, b, entries } of abMiddle) {
+    for (const { c, entries: bcEntries } of bcByB.get(b.code) || []) {
+      if (a.code === c.code) continue;
+      groups.push({
+        stages: [
+          (leg1ByHub.get(a.code) || []).map(entryToLeg),
+          entries.map(entryToLeg),
+          bcEntries.map(entryToLeg),
+          (leg4ByHub.get(c.code) || []).map(entryToLeg),
+        ],
+        hub: a.code,
+        hub2: b.code,
+        hub3: c.code,
+        hubSource: "static",
+      });
     }
   }
-
-  return candidates;
+  return collectRailConnections(groups, opts.date, buffer, maxTransfer, {
+    maxCandidates: 2000,
+    onStats: opts.onCombinationStats,
+  });
 }
 
 /**
@@ -502,11 +531,16 @@ export async function threeHubSearch(
  * by hub relevance, deduped by (type, hub, trainNo), capped small since
  * this is a "did you know" supplement, not a primary result list.
  */
-function buildPartialCoverage(legPairs: HubLegPairResult[], max = 5): PartialCoverage[] {
+function buildPartialCoverage(
+  legPairs: HubLegPairResult[],
+  max = 5,
+): PartialCoverage[] {
   const out: PartialCoverage[] = [];
   const seen = new Set<string>();
 
-  const byRelevance = [...legPairs].sort((a, b) => b.hub.relevance - a.hub.relevance);
+  const byRelevance = [...legPairs].sort(
+    (a, b) => b.hub.relevance - a.hub.relevance,
+  );
 
   for (const { hub, leg1s } of byRelevance) {
     if (leg1s.length === 0) continue;
@@ -548,7 +582,9 @@ function dedupe(candidates: JourneyCandidate[]): JourneyCandidate[] {
   const seen = new Set<string>();
   const out: JourneyCandidate[] = [];
   for (const c of candidates) {
-    const key = c.legs.map((l) => `${l.trainNo}:${l.depAbsMin}`).join("|");
+    const key = JSON.stringify(
+      c.legs.map((l) => [l.trainNo, l.from, l.to, l.depAbsMin, l.arrAbsMin]),
+    );
     if (seen.has(key)) continue;
     seen.add(key);
     out.push(c);
@@ -573,10 +609,16 @@ export interface GraphDiscoveryResult {
     nodesDiscovered: number; // hub stations actually explored, + origin + destination
     edgesDiscovered: number; // total legs across every candidate found
     layers: number; // 1 = direct only, 2 = +1-hub, 3 = +2-hub, 4 = +3-hub / dynamic-route hubs
-    hubsExplored: { code: string; name: string; relevance: number; source: string }[];
+    hubsExplored: {
+      code: string;
+      name: string;
+      relevance: number;
+      source: string;
+    }[];
     dynamicHubsUsed: boolean;
     twoHubUsed: boolean;
     threeHubUsed: boolean;
+    searchLimits?: CombinationStats;
   };
   /** Present only when results are thin and a deeper junction search wasn't run — a hint for the FE to offer bumping the slider. */
   suggestion: ConnectionSuggestion | null;
@@ -598,15 +640,40 @@ export type { PartialCoverage };
  * coverage is always computed from whatever leg data was already fetched
  * (no extra requests) so it's essentially free.
  */
-export async function discoverJourneys(from: string, to: string, opts: DiscoverOptions): Promise<GraphDiscoveryResult> {
+export async function discoverJourneys(
+  from: string,
+  to: string,
+  opts: DiscoverOptions,
+): Promise<GraphDiscoveryResult> {
+  const combinationStats: CombinationStats = {
+    examined: 0,
+    retained: 0,
+    limited: false,
+  };
+  const suppliedStats = opts.onCombinationStats;
+  opts = {
+    ...opts,
+    onCombinationStats: (stats) => {
+      combinationStats.examined += stats.examined;
+      combinationStats.retained += stats.retained;
+      combinationStats.limited ||= stats.limited;
+      suppliedStats?.(stats);
+    },
+  };
   // maxConnections is the "junctions" slider value — how many via-junctions the
   // person opted into for this search. forceTwoHub is kept working as a legacy
   // alias (checkbox era) for anything still passing it.
-  const maxConnections: 1 | 2 | 3 = opts.maxConnections ?? (opts.forceTwoHub ? 2 : 2);
+  const maxConnections: 1 | 2 | 3 =
+    opts.maxConnections ?? (opts.forceTwoHub ? 2 : 2);
 
-  console.log(`[TRAIN discoverJourneys] START ${from} -> ${to} date=${opts.date} maxConnections=${maxConnections} maxHubs=${opts.maxHubs}`);
+  console.log(
+    `[TRAIN discoverJourneys] START ${from} -> ${to} date=${opts.date} maxConnections=${maxConnections} maxHubs=${opts.maxHubs}`,
+  );
 
-  const [allDirect, hubResult] = await Promise.all([directSearch(from, to, opts), hubSearch(from, to, opts)]);
+  const [allDirect, hubResult] = await Promise.all([
+    directSearch(from, to, opts),
+    hubSearch(from, to, opts),
+  ]);
 
   const direct = allDirect.filter((c) => c.legs.length === 1);
   const sameTrainSplits = allDirect.filter((c) => c.legs.length > 1);
@@ -617,7 +684,12 @@ export async function discoverJourneys(from: string, to: string, opts: DiscoverO
   let dynamicHubsUsed = false;
   let twoHubUsed = false;
   let threeHubUsed = false;
-  let extraHubsExplored: { code: string; name: string; relevance: number; source: string }[] = [];
+  let extraHubsExplored: {
+    code: string;
+    name: string;
+    relevance: number;
+    source: string;
+  }[] = [];
 
   const thinAfterTier2 = direct.length + viaHub.length < THIN_RESULTS_THRESHOLD;
   // Tier 2 (2-junction) runs whenever the person's slider allows it, OR — regardless
@@ -628,12 +700,17 @@ export async function discoverJourneys(from: string, to: string, opts: DiscoverO
   if (runTierTwo) {
     // Seed dynamic-route discovery with real train numbers we already saw leaving `from`
     // (from hubSearch's leg1 fetches), so we're reading routes of trains we know exist.
-    const seedTrainNos = hubResult.legPairs.flatMap((p) => p.leg1s.map((e) => e.train_base.train_no)).slice(0, 8);
+    const seedTrainNos = hubResult.legPairs
+      .flatMap((p) => p.leg1s.map((e) => e.train_base.train_no))
+      .slice(0, 8);
 
     const [dynamicResult, twoHub] = await Promise.all([
       seedTrainNos.length > 0
         ? dynamicHubSearch(from, to, seedTrainNos, opts)
-        : Promise.resolve({ candidates: [] as JourneyCandidate[], hubsExplored: [] as RouteDerivedHub[] }),
+        : Promise.resolve({
+            candidates: [] as JourneyCandidate[],
+            hubsExplored: [] as RouteDerivedHub[],
+          }),
       twoHubSearch(from, to, hubResult.hubsExplored, opts, 6),
     ]);
 
@@ -653,21 +730,32 @@ export async function discoverJourneys(from: string, to: string, opts: DiscoverO
     }
   }
 
-  const thinAfterTier3 = direct.length + viaHub.length + viaTwoHub.length < THIN_RESULTS_THRESHOLD;
+  const thinAfterTier3 =
+    direct.length + viaHub.length + viaTwoHub.length < THIN_RESULTS_THRESHOLD;
   // Tier 3 (3-junction) is the most expensive tier — it's ONLY run when the person
   // explicitly pushed the slider to 3. It is never auto-triggered by thin results,
   // unlike tier 2 above, to keep an ordinary search fast; thin results at this
   // point instead produce a `suggestion` below.
   if (maxConnections >= 3) {
-    const threeHub = await threeHubSearch(from, to, hubResult.hubsExplored, opts, 4);
+    const threeHub = await threeHubSearch(
+      from,
+      to,
+      hubResult.hubsExplored,
+      opts,
+      4,
+    );
     if (threeHub.length > 0) {
       threeHubUsed = true;
       viaThreeHub = dedupe(threeHub);
     }
   }
 
-  const totalFound = direct.length + viaHub.length + viaTwoHub.length + viaThreeHub.length;
-  const partial = totalFound < THIN_RESULTS_THRESHOLD ? buildPartialCoverage(hubResult.legPairs) : [];
+  const totalFound =
+    direct.length + viaHub.length + viaTwoHub.length + viaThreeHub.length;
+  const partial =
+    totalFound < THIN_RESULTS_THRESHOLD
+      ? buildPartialCoverage(hubResult.legPairs)
+      : [];
 
   // Cheap, no-extra-network-call heuristic: if the search is still thin and the
   // person hasn't already maxed out the slider, let them know the next tier is
@@ -680,12 +768,14 @@ export async function discoverJourneys(from: string, to: string, opts: DiscoverO
     if (maxConnections < 2) {
       suggestion = {
         nextConnections: 2,
-        message: "Not much came back — try letting the search go through 2 junctions instead of 1.",
+        message:
+          "Not much came back — try letting the search go through 2 junctions instead of 1.",
       };
     } else if (maxConnections < 3 && thinAfterTier3) {
       suggestion = {
         nextConnections: 3,
-        message: "Still thin even via 2 junctions — a 3-junction search sometimes finds a route the shorter tiers miss (it takes longer, but it's there if you want it).",
+        message:
+          "Still thin even via 2 junctions — a 3-junction search sometimes finds a route the shorter tiers miss (it takes longer, but it's there if you want it).",
       };
     }
   }
@@ -699,7 +789,7 @@ export async function discoverJourneys(from: string, to: string, opts: DiscoverO
   console.log(
     `[TRAIN discoverJourneys] DONE ${from} -> ${to}: direct=${direct.length} viaHub=${viaHub.length} ` +
       `viaTwoHub=${viaTwoHub.length} viaThreeHub=${viaThreeHub.length} (runTierTwo=${runTierTwo}, ` +
-      `tier3Run=${maxConnections >= 3}, totalFound=${totalFound})`
+      `tier3Run=${maxConnections >= 3}, totalFound=${totalFound})`,
   );
 
   return {
@@ -709,11 +799,25 @@ export async function discoverJourneys(from: string, to: string, opts: DiscoverO
     viaThreeHub,
     partial,
     graph: {
-      nodesDiscovered: hubResult.hubsExplored.length + extraHubsExplored.length + 2,
+      searchLimits: combinationStats,
+      nodesDiscovered:
+        hubResult.hubsExplored.length + extraHubsExplored.length + 2,
       edgesDiscovered,
-      layers: viaThreeHub.length > 0 ? 4 : viaTwoHub.length > 0 ? 3 : viaHub.length > 0 ? 2 : 1,
+      layers:
+        viaThreeHub.length > 0
+          ? 4
+          : viaTwoHub.length > 0
+            ? 3
+            : viaHub.length > 0
+              ? 2
+              : 1,
       hubsExplored: [
-        ...hubResult.hubsExplored.map((h) => ({ code: h.code, name: h.name, relevance: Math.round(h.relevance * 100) / 100, source: "static/live" })),
+        ...hubResult.hubsExplored.map((h) => ({
+          code: h.code,
+          name: h.name,
+          relevance: Math.round(h.relevance * 100) / 100,
+          source: "static/live",
+        })),
         ...extraHubsExplored,
       ],
       dynamicHubsUsed,

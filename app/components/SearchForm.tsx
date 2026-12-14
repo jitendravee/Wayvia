@@ -1,25 +1,32 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useState } from "react";
+import { todayIso, formatDatePretty } from "@/lib/date";
+import { dateAtOffset } from "@/lib/journey/service-date";
 import {
   ArrowRight,
-  Bus,
+  ArrowRightLeft,
   CalendarDays,
-  LayoutGrid,
-  Plane,
-  Shuffle,
-  TrainFront,
+  Pencil,
+  Plus,
+  Search,
+  SlidersHorizontal,
+  X,
 } from "lucide-react";
+import { getStationCityName } from "@/lib/geo";
 import type { StopEntry } from "./JourneyStopsForm";
-import JourneyStopsForm from "./JourneyStopsForm";
 import type { Mode, TripLeg } from "../types";
-import { todayIso } from "@/lib/date";
-import ModeSelector from "./ModeSelector";
-import { useResolvedPlace } from '@/lib/query/resolvedPlace';
-import { useDebouncedValue } from "@/lib/hooks/useDebouncedValue";
 import { FilterState } from "./filters";
+import type { DoorPreferences } from "@/lib/door-to-door/types";
+import {
+  buildSearchLegs,
+  type JourneyEndpoint,
+} from "@/lib/journey/search-endpoints";
+import JourneyPlaceInput from "./JourneyPlaceInput";
+import StationInput from "./StationInput";
 
 export interface SearchFormValues {
+  door?: DoorPreferences;
   from: string;
   to: string;
   date: string;
@@ -29,252 +36,366 @@ export interface SearchFormValues {
   maxConnections: 1 | 2 | 3;
   modes: Mode[];
 }
-
-export const ALL_SEARCH_MODES: Mode[] = ["train","bus"];
-
-/* ------------------------------------------------------------------ */
-/* Mode chips – unchanged                                             */
-/* ------------------------------------------------------------------ */
-
-const MODE_PRESETS: {
-  key: string;
-  label: string;
-  icon: React.ComponentType<{ size?: number }>;
-  modes: Mode[];
-}[] = [
-  { key: "all", label: "All Modes", icon: LayoutGrid, modes: ALL_SEARCH_MODES },
-  { key: "train", label: "Trains", icon: TrainFront, modes: ["train"] },
-  { key: "bus", label: "Buses", icon: Bus, modes: ["bus"] },
-  { key: "flight", label: "Flights", icon: Plane, modes: ["flight"] },
-  {
-    key: "mix",
-    label: "Mix (Multimodal)",
-    icon: Shuffle,
-    modes: ALL_SEARCH_MODES,
-  },
-];
-
+export const ALL_SEARCH_MODES: Mode[] = ["train", "bus"];
 interface Props {
   values: SearchFormValues;
   onChange: (values: SearchFormValues) => void;
-
   filters: FilterState;
   onFiltersChange: (filters: FilterState) => void;
-
   extraStops: StopEntry[];
   onExtraStopsChange: (stops: StopEntry[]) => void;
   onSubmit: () => void;
   onSubmitMulti: (legs: TripLeg[]) => void;
   loading: boolean;
+  hasResults?: boolean;
 }
+
 export default function SearchForm({
   values,
   onChange,
   extraStops,
   onExtraStopsChange,
   onSubmit,
-  filters,
-  onFiltersChange,
   onSubmitMulti,
   loading,
+  hasResults = false,
 }: Props) {
-  // We manage the entire route state through JourneyStopsForm. This local
-  // copy IS the source of truth for what's in the From/To boxes — it
-  // mirrors `values.from`/`values.to` directly (whatever they hold: text
-  // being typed, or a settled id), never something re-derived from a
-  // place-resolution fetch. Resolving on every keystroke and feeding that
-  // back into this state was the bug: typing a letter re-resolved the
-  // (partial, usually wrong) text, and the moment that fetch returned it
-  // stomped whatever the user had typed since — see lastSentRef below.
-  const [origin, setOrigin] = useState(values.from);
-  const [stops, setStops] = useState<StopEntry[]>(() => [
-    { id: "base", to: values.to, date: values.date },
-    ...extraStops.map((s) => ({ ...s })), // preserve ids
-  ]);
-
-  // Tracks the last from/to WE sent up via onChange, so the sync effect
-  // below can tell "the parent just echoed back what I typed" apart from
-  // a genuine external change (URL params, a saved search loading, etc).
-  const lastSentRef = useRef({ from: values.from, to: values.to });
-
-  useEffect(() => {
-    const externalFrom = values.from !== lastSentRef.current.from;
-    const externalTo = values.to !== lastSentRef.current.to;
-    if (!externalFrom && !externalTo) return; // our own change echoing back — ignore
-    lastSentRef.current = { from: values.from, to: values.to };
-    setOrigin(values.from);
-    setStops([
-      { id: "base", to: values.to, date: values.date },
-      ...extraStops.map((s) => ({ ...s })),
-    ]);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [values.from, values.to, values.date, extraStops]);
-
-  // Resolved place data for origin and destination — debounced so this
-  // only hits /api/places after the user pauses, not on every keystroke.
-  // Used purely for the search button's loading/disabled state; it no
-  // longer feeds back into `origin`/`stops`.
-  const debouncedFrom = useDebouncedValue(values.from, 300);
-  const debouncedTo = useDebouncedValue(values.to, 300);
-  const { isLoading: originLoading } = useResolvedPlace(debouncedFrom);
-  const { isLoading: destinationLoading } = useResolvedPlace(debouncedTo);
-
-  // Whenever the route changes inside JourneyStopsForm, update the parent.
-  const handleOriginChange = (newOrigin: string) => {
-    setOrigin(newOrigin);
-    lastSentRef.current = { ...lastSentRef.current, from: newOrigin };
-    onChange({
-      ...values,
-      from: newOrigin,
-    });
-  };
-
-  const handleStopsChange = (newStops: StopEntry[]) => {
-    setStops(newStops);
-    // The first stop holds the main destination and date.
-    const first = newStops[0];
-    const rest = newStops.slice(1);
-    lastSentRef.current = { ...lastSentRef.current, to: first.to };
-    onChange({
-      ...values,
-      to: first.to,
-      date: first.date,
-    });
-    // Notify parent about extra stops separately if needed.
-    onExtraStopsChange(rest);
-  };
-
-  /**
-   * Atomic swap: origin and stops[0].to both change together in ONE
-   * onChange call. Doing this as two separate calls (the old
-   * handleOriginChange + handleStopsChange pair) meant both computed their
-   * patch from the *same* stale `values` snapshot — the second call's
-   * `{...values, to: newTo}` still had the pre-swap `from`, so it silently
-   * clobbered the first call's `from` update. Net effect: swapping
-   * PUNE→ADI produced PUNE→PUNE instead of ADI→PUNE. Passing this down as
-   * `onSwapFirstLeg` short-circuits JourneyStopsForm's default two-call
-   * swap and fixes that.
-   */
-  const handleSwapFirstLeg = (newOrigin: string, newTo: string) => {
-    setOrigin(newOrigin);
-    setStops((prev) => {
-      const next = [...prev];
-      next[0] = { ...next[0], to: newTo };
-      return next;
-    });
-    lastSentRef.current = { from: newOrigin, to: newTo };
-    onChange({
-      ...values,
-      from: newOrigin,
-      to: newTo,
-    });
-  };
-
-  // Build legs for validation and multi‑submit.
-  const legs: TripLeg[] = useMemo(() => {
-    const chain = [origin, ...stops.map((s) => s.to)];
-    return stops.map((s, i) => ({
-      from: chain[i],
-      to: chain[i + 1],
-      date: s.date,
-    }));
-  }, [origin, stops]);
-
-  const multi = stops.length > 1;
-  const invalid = legs.some(
-    (l) =>
-      !l.from ||
-      !l.to ||
-      !l.date ||
-      l.from === l.to,
+  const [editing, setEditing] = useState(false);
+  const [options, setOptions] = useState(false);
+  const [unconfirmedVia, setUnconfirmedVia] = useState<Record<string, boolean>>(
+    {},
   );
+  const legs = useMemo(
+    () => buildSearchLegs(values.from, values.to, values.date, extraStops),
+    [values.from, values.to, values.date, extraStops],
+  );
+  const invalid =
+    legs.some(
+      (leg, i) =>
+        !leg.from ||
+        !leg.to ||
+        !leg.date ||
+        leg.from.toLowerCase() === leg.to.toLowerCase() ||
+        leg.date < todayIso() ||
+        (i > 0 && leg.date < legs[i - 1].date),
+    ) || extraStops.some((s) => unconfirmedVia[s.id]);
 
-  // Mode chip state.
-  const [modePreset, setModePreset] = useState<string>("all");
-
-  useEffect(() => {
-    if (values.modes.length === 1) {
-      const single = MODE_PRESETS.find(
-        (p) => p.modes.length === 1 && p.modes[0] === values.modes[0],
-      );
-      if (single) setModePreset(single.key);
-    }
-    if (values.modes.length === ALL_SEARCH_MODES.length) {
-      setModePreset((prev) => (prev === "mix" ? prev : "all"));
-    }
-  }, [values.modes]);
-
-  function selectModePreset(preset: (typeof MODE_PRESETS)[number]) {
-    setModePreset(preset.key);
-    onChange({ ...values, modes: preset.modes });
+  function endpoint(side: "from" | "to", place?: JourneyEndpoint) {
+    onChange({
+      ...values,
+      [side]: place?.routeQuery || "",
+      door: {
+        boardingBufferMin: 30,
+        ...values.door,
+        [side === "from" ? "origin" : "destination"]: place?.point,
+      },
+    });
   }
-
-  // Submit handler.
-  function handleSubmit(e: React.FormEvent) {
-    e.preventDefault();
-    if (invalid) return;
-    if (multi) onSubmitMulti(legs);
+  function preference(patch: Partial<DoorPreferences>) {
+    onChange({
+      ...values,
+      door: { boardingBufferMin: 30, ...values.door, ...patch },
+    });
+  }
+  function submit(event: React.FormEvent) {
+    event.preventDefault();
+    if (invalid || loading) return;
+    setEditing(false);
+    if (extraStops.length) onSubmitMulti(legs);
     else onSubmit();
   }
+  const fromLabel =
+    values.door?.origin?.label || getStationCityName(values.from);
+  const toLabel =
+    values.door?.destination?.label || getStationCityName(values.to);
 
-  // Styling for JourneyStopsForm – matches the landing page.
-  const glassLabel =
-    "font-sans text-[10.5px] uppercase tracking-wide text-ink/45 sm:text-[11px]";
-  const glassInput =
-    "w-full bg-transparent p-0 font-display font-semibold text-[15px] text-ink outline-none placeholder:text-ink/35 placeholder:font-normal sm:text-[16px]";
-  const glassCaption =
-    "font-sans text-[11.5px] leading-none text-ink/45 truncate sm:text-[12px]";
-
-  // The search button to be rendered inside JourneyStopsForm (inline on desktop, full‑width on mobile).
-  const searchButton = (
-    <button
-      type="submit"
-      disabled={(loading || originLoading || destinationLoading) || invalid}
-      className="flex h-11 flex-1 items-center justify-center gap-2 whitespace-nowrap rounded-xl bg-gradient-to-r from-violet to-violet-dark px-5 font-display text-sm font-semibold text-white shadow-sm shadow-violet-soft transition-transform hover:scale-[1.02] active:scale-[0.98] disabled:opacity-50 disabled:hover:scale-100 sm:flex-none"
-    >
-      {(loading || originLoading || destinationLoading) ? (
-        <>
-          <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-white/40 border-t-white" />
-          Searching…
-        </>
-      ) : multi ? (
-        `Find my ${legs.length}-stop trip`
-      ) : (
-        <>
-          Find a Way
-          <ArrowRight size={15} />
-        </>
-      )}
-    </button>
-  );
+  if (hasResults && !editing)
+    return (
+      <button
+        type="button"
+        className="wv-search-recap"
+        disabled={loading}
+        onClick={() => setEditing(true)}
+        aria-label="Edit search"
+      >
+        <span className="wv-recap-route">
+          <span>
+            <small>FROM</small>
+            <strong title={fromLabel}>{fromLabel.split(",")[0]}</strong>
+          </span>
+          <ArrowRight size={16} />
+          <span>
+            <small>TO</small>
+            <strong title={toLabel}>{toLabel.split(",")[0]}</strong>
+          </span>
+        </span>
+        <span className="wv-recap-date">
+          {formatDatePretty(values.date)}
+          <small>
+            {extraStops.length
+              ? extraStops.length + " via stop(s)"
+              : values.door?.origin || values.door?.destination
+                ? "Door-to-door directions added"
+                : "City-to-city search"}
+          </small>
+        </span>
+        <span className="wv-recap-edit">
+          <Pencil size={13} /> Edit search
+        </span>
+      </button>
+    );
 
   return (
     <form
-      onSubmit={handleSubmit}
-      className="mb-6 overflow-visible rounded-2xl border border-border bg-white shadow-sm shadow-violet-soft/40"
+      onSubmit={submit}
+      className="wayvaya-search wv-search-form wv-unified-search"
     >
-      {/* The route input – now using the full JourneyStopsForm */}
-      <div className="px-4 py-4 sm:px-5">
-        <JourneyStopsForm
-          idPrefix="search"
-          origin={origin}
-          onOriginChange={handleOriginChange}
-          stops={stops}
-          onStopsChange={handleStopsChange}
-          onSwapFirstLeg={handleSwapFirstLeg}
-          labelClassName={glassLabel}
-          inputClassName={glassInput}
-          captionClassName={glassCaption}
-          searchButton={searchButton}
+      <div className="wv-search-fields">
+        <JourneyPlaceInput
+          id="search-0-from"
+          label="From"
+          value={values.from}
+          point={values.door?.origin}
+          currentLocation
+          disabled={loading}
+          onChange={(place) => endpoint("from", place)}
         />
-        {invalid && (
-          <p className="mt-2 font-sans text-[11px] text-signal-red">
-            {multi
-              ? "Check every stop has a station and a date, and no two stations in a row match."
-              : "Pick two different stations to search."}
-          </p>
-        )}
+        <button
+          type="button"
+          className="wv-swap-places"
+          aria-label="Swap origin and destination"
+          disabled={loading}
+          onClick={() =>
+            onChange({
+              ...values,
+              from: values.to,
+              to: values.from,
+              door: {
+                boardingBufferMin: 30,
+                ...values.door,
+                origin: values.door?.destination,
+                destination: values.door?.origin,
+              },
+            })
+          }
+        >
+          <ArrowRightLeft size={16} />
+        </button>
+        <JourneyPlaceInput
+          id="search-0-to"
+          label="To"
+          value={values.to}
+          point={values.door?.destination}
+          disabled={loading}
+          onChange={(place) => endpoint("to", place)}
+        />
+        <div className="wv-search-date">
+          <label htmlFor="search-0-date">Departure</label>
+          <div>
+            <CalendarDays size={17} aria-hidden="true" />
+            <input
+              id="search-0-date"
+              type="date"
+              min={todayIso()}
+              value={values.date}
+              required
+              disabled={loading}
+              onChange={(e) => onChange({ ...values, date: e.target.value })}
+            />
+          </div>
+          <span>Intercity departure date</span>
+        </div>
+        <button
+          type="submit"
+          className="wv-find-journey"
+          disabled={loading || invalid}
+        >
+          <Search size={17} />
+          {loading ? "Planning…" : "Search journeys"}
+        </button>
       </div>
+      <div className="wv-search-bottom">
+        <span className="wv-search-hint">
+          One place each. We’ll connect the journey.
+        </span>
+        <div className="wv-search-shortcuts">
+          {[
+            { label: "Today", offset: 0 },
+            { label: "Tomorrow", offset: 1 },
+          ].map(({ label, offset }) => (
+            <button
+              key={label}
+              type="button"
+              disabled={loading}
+              aria-pressed={values.date === dateAtOffset(todayIso(), offset)}
+              onClick={() =>
+                onChange({ ...values, date: dateAtOffset(todayIso(), offset) })
+              }
+            >
+              {label}
+            </button>
+          ))}
+          <button
+            type="button"
+            aria-expanded={options}
+            aria-controls="search-options"
+            onClick={() => setOptions(!options)}
+          >
+            <SlidersHorizontal size={13} /> Options
+            {extraStops.length ? " · " + extraStops.length + " stop(s)" : ""}
+          </button>
+        </div>
+      </div>
+      {options && (
+        <fieldset
+          id="search-options"
+          className="wv-search-options"
+          disabled={loading}
+          aria-label="Search options"
+        >
+          <div className="wv-via-heading">
+            <strong>
+              Via cities <small>Optional</small>
+            </strong>
+            {extraStops.length < 2 && (
+              <button
+                type="button"
+                disabled={loading}
+                onClick={() =>
+                  onExtraStopsChange([
+                    ...extraStops,
+                    {
+                      id: crypto.randomUUID(),
+                      to: "",
+                      date: extraStops.at(-1)?.date || values.date,
+                    },
+                  ])
+                }
+              >
+                <Plus size={14} /> Add a stop
+              </button>
+            )}
+          </div>
+          {extraStops.map((stop, i) => (
+            <div className="wv-via-stop" key={stop.id}>
+              <StationInput
+                id={"search-via-" + stop.id}
+                label={"Via city " + (i + 1)}
+                value={stop.to}
+                onChange={(to) =>
+                  onExtraStopsChange(
+                    extraStops.map((s) =>
+                      s.id === stop.id ? { ...s, to } : s,
+                    ),
+                  )
+                }
+                onConfirmedChange={(confirmed) =>
+                  setUnconfirmedVia((prev) =>
+                    prev[stop.id] === !confirmed
+                      ? prev
+                      : { ...prev, [stop.id]: !confirmed },
+                  )
+                }
+                inputClassName="wv-via-input"
+                labelClassName="wv-via-label"
+              />
+              <label>
+                Leave this city on
+                <input
+                  type="date"
+                  min={i ? extraStops[i - 1].date : values.date}
+                  required
+                  value={stop.date}
+                  disabled={loading}
+                  onChange={(e) =>
+                    onExtraStopsChange(
+                      extraStops.map((s) =>
+                        s.id === stop.id ? { ...s, date: e.target.value } : s,
+                      ),
+                    )
+                  }
+                />
+              </label>
+              <button
+                type="button"
+                disabled={loading}
+                aria-label={"Remove via city " + (i + 1)}
+                onClick={() =>
+                  onExtraStopsChange(extraStops.filter((s) => s.id !== stop.id))
+                }
+              >
+                <X size={16} />
+              </button>
+            </div>
+          ))}
+          <div className="wv-search-preferences">
+            <label>
+              Boarding buffer
+              <select
+                aria-label="Boarding allowance"
+                disabled={loading}
+                value={values.door?.boardingBufferMin ?? 30}
+                onChange={(e) =>
+                  preference({ boardingBufferMin: Number(e.target.value) })
+                }
+              >
+                {[15, 30, 45, 60, 90, 120].map((min) => (
+                  <option key={min} value={min}>
+                    {min} minutes
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              Leave home after
+              <input
+                aria-label="Earliest departure from home"
+                type="time"
+                disabled={loading}
+                value={values.door?.departureTime || ""}
+                onChange={(e) =>
+                  preference({ departureTime: e.target.value || undefined })
+                }
+              />
+            </label>
+            <label>
+              Maximum walking
+              <select
+                aria-label="Maximum total walking per local connection"
+                disabled={loading}
+                value={values.door?.maxWalkM ?? 1400}
+                onChange={(e) =>
+                  preference({ maxWalkM: Number(e.target.value) })
+                }
+              >
+                {[500, 1000, 1400, 2000, 3000].map((m) => (
+                  <option key={m} value={m}>
+                    {m} m
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="wv-accessibility">
+              <input
+                type="checkbox"
+                disabled={loading}
+                checked={values.door?.wheelchair || false}
+                onChange={(e) => preference({ wheelchair: e.target.checked })}
+              />{" "}
+              Wheelchair accessible
+            </label>
+          </div>
+          {extraStops.length > 0 && invalid && (
+            <p className="wv-place-status">
+              Select each via city and use departure dates in order.
+            </p>
+          )}
+          <p className="wv-search-privacy">
+            Precise places stay out of shared links. Local directions depend on
+            regional coverage.
+          </p>
+        </fieldset>
+      )}
     </form>
   );
 }
