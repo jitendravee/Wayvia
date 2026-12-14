@@ -20,6 +20,7 @@ import type {
   DoorPlan,
   DoorPoint,
 } from "@/lib/door-to-door/types";
+import { journeySeatStatus, SEAT_LABEL, physicalChanges } from "@/lib/score";
 import { getStationCityName } from "@/lib/geo";
 import { durationLabel } from "./status";
 import JourneyDoorDetails from "./JourneyDoorDetails";
@@ -38,9 +39,11 @@ export function AvailabilityPill({
   const a = leg.availability;
   return (
     <span
-      className={`rounded-full px-2 py-1 text-[10px] font-semibold ${a?.category === "AVAILABLE" ? "bg-emerald-50 text-emerald-800" : "bg-amber-50 text-amber-900"}`}
+      className={`rounded-full px-2 py-1 text-[10px] font-semibold ${journeySeatStatus({ legs: [leg] }) === "available" ? "bg-emerald-50 text-emerald-800" : "bg-amber-50 text-amber-900"}`}
     >
-      {a?.rawStatus || "Availability unknown"}
+      {a?.category === "AVAILABLE" && a.count === 0
+        ? "No seats reported"
+        : a?.rawStatus || "Availability unknown"}
     </span>
   );
 }
@@ -82,6 +85,7 @@ export default function JourneyCard({
     ) => setDetails({ plan, overrides, pending }),
     [],
   );
+  const seatState = journeySeatStatus(journey);
   const first = journey.legs[0],
     last = journey.legs.at(-1)!;
   const time = (iso: string) =>
@@ -131,6 +135,8 @@ export default function JourneyCard({
   return (
     <article
       id={rank ? `journey-card-${rank}` : undefined}
+      data-seat-status={seatState}
+      data-connection-support={support || "incomplete"}
       onMouseEnter={onMouseEnter}
       onMouseLeave={onMouseLeave}
       className={`wayvaya-journey scroll-mt-24 ${isHighlighted ? "ring-2 ring-violet-300" : ""} ${rank === 1 ? "wayvaya-journey-best" : ""}`}
@@ -152,7 +158,9 @@ export default function JourneyCard({
                     : tag === "Best overall"
                       ? "BEST MATCH"
                       : tag === "Cheapest"
-                        ? "LOWEST KNOWN FARE"
+                        ? seatState === "available"
+                          ? "LOWEST AVAILABLE FARE"
+                          : "LOWEST FARE IN GROUP"
                         : tag.toUpperCase()}
               </span>
             )}
@@ -218,14 +226,15 @@ export default function JourneyCard({
             {journey.doorDurationMin ? " door to door" : " between services"}
           </span>
           <span className="wayvaya-stat">
-            {journey.connections === 0
+            {physicalChanges(journey) === 0
               ? "Direct intercity"
-              : `${journey.connections} intercity change${journey.connections === 1 ? "" : "s"}`}
+              : `${physicalChanges(journey)} intercity change${physicalChanges(journey) === 1 ? "" : "s"}`}
           </span>
-          <span className="wayvaya-stat">
-            {journey.fullyConfirmed
-              ? "Seats reported available"
-              : "Check seat availability"}
+          <span
+            data-seat-status={seatState}
+            className={`inline-flex items-center rounded-lg px-2.5 py-1.5 text-xs font-semibold ${seatState === "available" ? "bg-emerald-50 text-emerald-800" : "bg-amber-50 text-amber-900"}`}
+          >
+            {SEAT_LABEL[seatState]}
           </span>
         </div>
         <div className="mt-5 flex flex-wrap items-center gap-2 border-t border-slate-100 pt-4">
@@ -246,6 +255,7 @@ export default function JourneyCard({
                 <span className="inline-flex items-center gap-1.5 rounded-lg bg-violet-50 px-2 py-1.5 text-[11px] font-medium text-violet">
                   <Icon size={14} />
                   {l.trainNo}
+                  <AvailabilityPill leg={l} compact />
                 </span>
               </span>
             );

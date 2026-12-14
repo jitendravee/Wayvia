@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { buildDoorPlan } from "../door-to-door/service";
 import type { DoorPreferences } from "../door-to-door/types";
 import type { AnnotatedJourney } from "../availability";
+import { rankJourneys, seatPriority } from "../score";
 
 export const journeyIdentity = (j: Pick<AnnotatedJourney, "legs">) =>
   createHash("sha256")
@@ -22,6 +23,36 @@ export const journeyIdentity = (j: Pick<AnnotatedJourney, "legs">) =>
     .digest("hex")
     .slice(0, 24);
 
+/** Fill each availability group before spending local-routing budget on a lower group. */
+export function shortlistDoorCandidates(
+  journeys: AnnotatedJourney[],
+  limit = 20,
+) {
+  const ordered = rankJourneys(journeys)?.all || [];
+  const selected: AnnotatedJourney[] = [];
+  for (let tier = 0; tier <= 4 && selected.length < limit; tier++) {
+    const bucket = ordered.filter((j) => seatPriority(j) === tier);
+    const groups = new Map<string, number>();
+    for (const j of bucket) {
+      const group = [
+        j.legs[0].boardingStation || j.legs[0].from,
+        j.legs.at(-1)!.deboardingStation || j.legs.at(-1)!.to,
+        j.modesUsed.join(","),
+      ].join("|");
+      const count = groups.get(group) || 0;
+      if (count >= 3) continue;
+      groups.set(group, count + 1);
+      selected.push(j);
+      if (selected.length >= limit) break;
+    }
+    for (const j of bucket) {
+      if (selected.length >= limit) break;
+      if (!selected.includes(j)) selected.push(j);
+    }
+  }
+  return selected;
+}
+
 export async function evaluateDoorCandidates(
   journeys: AnnotatedJourney[],
   date: string,
@@ -32,29 +63,7 @@ export async function evaluateDoorCandidates(
     step: 4,
     detail: "Checking local access, station changes and final connections…",
   });
-  const ordered = [...journeys].sort(
-    (a, b) =>
-      a.connections - b.connections || a.totalDurationMin - b.totalDurationMin,
-  );
-  const selected: AnnotatedJourney[] = [];
-  const groups = new Map<string, number>();
-  // Diversify the shortlist by physical endpoints and service modes before evaluating local travel.
-  for (const j of ordered) {
-    const group = [
-      j.legs[0].boardingStation || j.legs[0].from,
-      j.legs.at(-1)!.deboardingStation || j.legs.at(-1)!.to,
-      j.modesUsed.join(","),
-    ].join("|");
-    const n = groups.get(group) || 0;
-    if (n >= 3) continue;
-    groups.set(group, n + 1);
-    selected.push(j);
-    if (selected.length === 20) break;
-  }
-  for (const j of ordered) {
-    if (selected.length >= 20) break;
-    if (!selected.includes(j)) selected.push(j);
-  }
+  const selected = shortlistDoorCandidates(journeys);
   const evaluated = new Map<string, AnnotatedJourney>();
   let cursor = 0;
   const started = Date.now();
@@ -118,7 +127,7 @@ export async function evaluateDoorCandidates(
     ),
     evaluated: evaluated.size,
     warnings: [
-      `Local connections evaluated for ${selected.length} shortlisted journeys. Other candidates need local checks.`,
+      `Local connections evaluated for ${evaluated.size} shortlisted journeys. Other candidates need local checks.`,
       "Local travel prices are excluded where no verified fare source exists.",
     ],
   };

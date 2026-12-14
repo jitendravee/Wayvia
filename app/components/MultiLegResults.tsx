@@ -2,7 +2,8 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { useQueries } from "@tanstack/react-query";
-import { List, MapPinned } from "lucide-react";
+import { Fragment } from "react";
+import { List, MapPinned, RefreshCw } from "lucide-react";
 import JourneyCard from "./JourneyCard";
 import type { DoorPreferences } from "@/lib/door-to-door/types";
 import OverviewMap from "./OverviewMap";
@@ -19,7 +20,12 @@ import {
   buildLeadList,
   TransportFilter,
 } from "./filters";
-import { rankJourneys } from "@/lib/score";
+import {
+  rankJourneys,
+  journeySeatStatus,
+  SEAT_LABEL,
+  journeySignature,
+} from "@/lib/score";
 import type { MultiSearchResponse, SearchResponse, TripLeg } from "../types";
 import { useDebouncedArray } from "@/lib/hooks/useDebouncedValue";
 import { toSearchParams, fetchSearch, SearchParams } from "@/lib/query/search";
@@ -278,6 +284,14 @@ export default function MultiLegResults({
         leg={legs[activeIndex]}
         data={activeData}
         loading={activeQuery.isFetching}
+        refreshError={
+          activeQuery.error instanceof Error
+            ? activeQuery.error.message
+            : undefined
+        }
+        onRefresh={() => {
+          void activeQuery.refetch();
+        }}
         filters={activeState.filters}
         maxHubs={activeState.maxHubs}
         onFiltersChange={(filters) =>
@@ -315,6 +329,8 @@ function LegPanel({
   onFiltersChange,
   onRefine,
   onPageChange,
+  onRefresh,
+  refreshError,
 }: {
   doorPreferences?: DoorPreferences;
   leg: TripLeg;
@@ -325,6 +341,8 @@ function LegPanel({
   onFiltersChange: (f: FilterState) => void;
   onRefine: (next: RefineOpts) => void;
   onPageChange: (page: number) => void;
+  onRefresh: () => void;
+  refreshError?: string;
 }) {
   const ranked = data.results;
   const page = data.pagination?.page ?? 1;
@@ -343,8 +361,8 @@ function LegPanel({
     });
     if (matchingAll.length === ranked.all.length) return ranked;
     if (matchingAll.length === 0) return null;
-    return rankJourneys(matchingAll);
-  }, [ranked, filters.transport]);
+    return rankJourneys(matchingAll, filters.sort);
+  }, [ranked, filters.transport, filters.sort]);
 
   const fareCeiling = useMemo(
     () => (effectiveRanked ? maxFareInSet(effectiveRanked.all) : 0),
@@ -398,22 +416,92 @@ function LegPanel({
           ))}
         </div>
       )}
-      {page === 1 && data.partial && data.partial.length > 0 && (
-        <div id="partial-matches" className="mb-6 scroll-mt-24">
-          <div className="mb-2.5 font-mono text-[11px] uppercase tracking-wider text-ink-muted">
-            Partway-there matches — real trains covering part of this leg
-          </div>
-          <div className="space-y-3">
-            {data.partial.map((p, i) => (
-              <PartialMatchCard
-                key={`${p.type}-${p.hub}-${p.leg.trainNo}-${i}`}
-                match={p}
-              />
-            ))}
-          </div>
-        </div>
-      )}
 
+      <div
+        aria-label="Seat availability summary"
+        aria-busy={loading}
+        className="mb-5 rounded-2xl border border-emerald-200 bg-emerald-50/50 p-4 sm:p-5"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-base font-semibold text-slate-950">
+              Available seats first
+            </h2>
+            <p className="mt-1 text-sm text-slate-700">
+              {data.seatSummary
+                ? `${data.seatSummary.available} journeys with seats on every leg · ${data.seatSummary.total} matching candidates`
+                : "Every intercity leg must report available seats to enter the first group."}
+            </p>
+            <p className="mt-1 text-xs text-slate-600">
+              {leg.date} · {data.travelClass || "3A"} · {data.quota || "GN"}.
+              Price, speed and changes sort within each seat group.
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={loading}
+            onClick={onRefresh}
+            className="wayvaya-button-secondary"
+          >
+            <RefreshCw size={14} className={loading ? "animate-spin" : ""} />
+            {loading ? "Checking seats…" : "Refresh availability"}
+          </button>
+        </div>
+        {data.seatSummary && (
+          <p className="mt-3 text-xs leading-5 text-slate-600">
+            {data.seatSummary.rac} RAC · {data.seatSummary.waitlist} waitlisted
+            · {data.seatSummary.unknown} unknown ·{" "}
+            {data.seatSummary.unavailable} unavailable ·{" "}
+            {data.seatSummary.infeasible} connections that do not fit.
+            {data.seatSummary.checkedAt && (
+              <>
+                {" "}
+                Observed{" "}
+                {new Date(data.seatSummary.checkedAt).toLocaleString("en-IN", {
+                  timeZone: "Asia/Kolkata",
+                  day: "2-digit",
+                  month: "short",
+                  hour: "2-digit",
+                  minute: "2-digit",
+                  hour12: false,
+                })}{" "}
+                IST. Recheck when booking.
+              </>
+            )}
+          </p>
+        )}
+        <p className="mt-2 text-xs leading-5 text-slate-600">
+          Search includes direct, connecting and supported split-ticket options
+          within the selected junction and provider limits.
+        </p>
+        {!loading &&
+          data.seatSummary?.available === 0 &&
+          (data.maxConnections ?? 2) < 3 && (
+            <button
+              type="button"
+              className="wayvaya-button-secondary mt-3"
+              onClick={() =>
+                onRefine({
+                  maxConnections: ((data.maxConnections ?? 2) + 1) as 2 | 3,
+                })
+              }
+            >
+              Search more connections
+            </button>
+          )}
+        {loading && (
+          <p role="status" className="mt-2 text-xs text-violet">
+            Updating seat observations and ranking; previous results remain
+            visible until the search completes.
+          </p>
+        )}
+        {refreshError && (
+          <p role="alert" className="mt-2 text-xs text-red-700">
+            The latest check failed: {refreshError}. Any cards still shown are
+            from the previous check.
+          </p>
+        )}
+      </div>
       {/* FiltersBar is deliberately NOT gated behind `ranked` — a leg with
           zero results is exactly when class/quota/junctions need to be
           reachable, since they're the way to retry with different search
@@ -511,17 +599,32 @@ function LegPanel({
             >
               <div className="space-y-3">
                 {displayList.map(({ journey, tag }, i) => (
-                  <JourneyCard
-                    doorPreferences={doorPreferences}
-                    key={i}
-                    journey={journey}
-                    tag={tag}
-                    rank={i + 1}
-                    isHighlighted={(hoveredRank ?? selectedRank) === i + 1}
-                    onMouseEnter={() => setHoveredRank(i + 1)}
-                    onMouseLeave={() => setHoveredRank(null)}
-                    searchDate={leg.date}
-                  />
+                  <Fragment
+                    key={journey.journeyId || journeySignature(journey)}
+                  >
+                    {(i === 0 ||
+                      journeySeatStatus(displayList[i - 1].journey) !==
+                        journeySeatStatus(journey) ||
+                      (displayList[i - 1].journey.connectionSupport !==
+                        "infeasible" &&
+                        journey.connectionSupport === "infeasible")) && (
+                      <h3 className="pt-2 text-sm font-semibold text-slate-800">
+                        {journey.connectionSupport === "infeasible"
+                          ? "Connections that do not fit"
+                          : SEAT_LABEL[journeySeatStatus(journey)]}
+                      </h3>
+                    )}
+                    <JourneyCard
+                      doorPreferences={doorPreferences}
+                      journey={journey}
+                      tag={tag}
+                      rank={i + 1}
+                      isHighlighted={(hoveredRank ?? selectedRank) === i + 1}
+                      onMouseEnter={() => setHoveredRank(i + 1)}
+                      onMouseLeave={() => setHoveredRank(null)}
+                      searchDate={leg.date}
+                    />
+                  </Fragment>
                 ))}
               </div>
 
@@ -566,6 +669,21 @@ function LegPanel({
             )}
           </div>
         </>
+      )}
+      {page === 1 && data.partial && data.partial.length > 0 && (
+        <div id="partial-matches" className="mb-6 scroll-mt-24">
+          <div className="mb-2.5 font-mono text-[11px] uppercase tracking-wider text-ink-muted">
+            Partway-there matches — real trains covering part of this leg
+          </div>
+          <div className="space-y-3">
+            {data.partial.map((p, i) => (
+              <PartialMatchCard
+                key={`${p.type}-${p.hub}-${p.leg.trainNo}-${i}`}
+                match={p}
+              />
+            ))}
+          </div>
+        </div>
       )}
     </section>
   );

@@ -15,10 +15,21 @@ import type {
   PartialCoverage,
 } from "./graph/types";
 import { getStationCoord, StationCoord } from "./geo";
+import { journeySeatStatus } from "./score";
 
 async function observedAvailability(keys: string[]) {
   try {
-    return await fetchAvailability(keys);
+    const result = await fetchAvailability(keys);
+    if (result.coverage && !result.coverage.complete)
+      recordProviderObservation({
+        provider: "erail",
+        mode: "train",
+        status: "unavailable",
+        observedAt: new Date().toISOString(),
+        count: result.coverage.returned,
+        message: `Seats returned for ${result.coverage.returned} of ${result.coverage.requested} unique dated legs; the remaining legs retain unknown availability.`,
+      });
+    return result;
   } catch {
     recordProviderObservation({
       provider: "erail",
@@ -139,7 +150,7 @@ export function buildRouteStops(legs: (Leg | AnnotatedLeg)[]): RouteStop[] {
 /**
  * Annotates every candidate's legs with availability + fare.
  *
- * Availability always comes from a single batched s.erail.in/getvalue call
+ * Availability comes from bounded, deduplicated s.erail.in/getvalue batches
  * (same funnel-then-check principle as before: narrow down structurally
  * first, then hit the live endpoint once on the survivors) — that endpoint
  * remains the only source of real-time seat status.
@@ -281,15 +292,13 @@ export async function annotateWithAvailability(
             : fareEntry
               ? "batch-estimate"
               : "unknown",
-        observedAt: new Date().toISOString(),
+        observedAt: avl?.observedAt,
         fromGeo,
         toGeo,
       };
     });
 
-    const fullyConfirmed = legs.every(
-      (l) => l.availability?.category === "AVAILABLE",
-    );
+    const fullyConfirmed = journeySeatStatus({ legs }) === "available";
     const hasBlockedLeg = legs.some(
       (l) =>
         l.availability?.category === "NOT_AVAILABLE" ||
@@ -391,6 +400,7 @@ export async function annotatePartialCoverage(
         ...p.leg,
         avlKey: key,
         availability: avl,
+        observedAt: avl?.observedAt,
         fare,
         fromGeo: getStationCoord(p.leg.from),
         toGeo: getStationCoord(p.leg.to),

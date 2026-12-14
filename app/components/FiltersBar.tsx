@@ -54,7 +54,7 @@ interface Props {
 }
 
 const SORT_OPTIONS: { key: SortKey; label: string }[] = [
-  { key: "best", label: "Best overall" },
+  { key: "best", label: "Available seats first" },
   { key: "cheapest", label: "Cheapest" },
   { key: "fastest", label: "Fastest" },
   { key: "fewestChanges", label: "Fewest changes" },
@@ -503,7 +503,7 @@ export default function FiltersBar({
               onClick={() => set("confirmedOnly", !filters.confirmedOnly)}
               className="flex w-full items-center justify-between rounded-xl px-1 py-1 text-left"
             >
-              <span className="font-display text-[13.5px] font-medium text-ink">Fully confirmed only</span>
+              <span className="font-display text-[13.5px] font-medium text-ink">All legs available only</span>
               <span className={`relative h-5 w-9 shrink-0 rounded-full transition ${filters.confirmedOnly ? "bg-violet" : "bg-border"}`}>
                 <span
                   className={`absolute top-0.5 h-4 w-4 rounded-full bg-white shadow-sm transition-transform ${
@@ -784,7 +784,7 @@ export default function FiltersBar({
             onClick={() => set("confirmedOnly", !filters.confirmedOnly)}
             className="flex w-full items-center justify-between rounded-xl border border-border-soft px-3 py-2.5 text-left"
           >
-            <span className="font-display text-[13.5px] font-medium text-ink">Fully confirmed only</span>
+            <span className="font-display text-[13.5px] font-medium text-ink">All legs available only</span>
             <span className={`relative h-5 w-9 shrink-0 rounded-full transition ${filters.confirmedOnly ? "bg-violet" : "bg-border"}`}>
               <span
                 className={`absolute top-0.5 h-4 w-4 rounded-full bg-white shadow-sm transition-transform ${

@@ -9,6 +9,7 @@ export interface AvlAvailability {
   count: number | null;
   rawStatus: string;
   rawNums: string;
+  observedAt?: string;
 }
 
 /** Known map coordinates for a station, when it's in the curated directory (lib/geo.ts). */
@@ -218,6 +219,7 @@ export interface SearchResponse {
     threeConnection: number;
   };
   fullyConfirmedCount?: number;
+  seatSummary?: import("@/lib/score").SeatSummary;
   narrative?: Narrative;
   suggestion?: ConnectionSuggestion | null;
   results: RankedResults | null;

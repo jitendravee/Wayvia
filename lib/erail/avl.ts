@@ -34,12 +34,7 @@
  */
 
 export type AvlStatusCategory =
-  | "AVAILABLE"
-  | "WAITLIST"
-  | "RAC"
-  | "NOT_AVAILABLE"
-  | "REGRET"
-  | "UNKNOWN";
+  "AVAILABLE" | "WAITLIST" | "RAC" | "NOT_AVAILABLE" | "REGRET" | "UNKNOWN";
 
 export interface AvlAvailability {
   key: string;
@@ -48,6 +43,7 @@ export interface AvlAvailability {
   count: number | null;
   rawStatus: string;
   rawNums: string;
+  observedAt?: string;
 }
 
 export interface AvlFare {
@@ -59,6 +55,13 @@ export interface AvlFare {
 export interface AvlParsedResponse {
   availability: Map<string, AvlAvailability>;
   fares: Map<string, AvlFare>;
+  coverage?: {
+    requested: number;
+    returned: number;
+    requests: number;
+    failedRequests: number;
+    complete: boolean;
+  };
 }
 
 /** Builds the key erail.in/s.erail.in uses to identify a specific train+leg+class+quota+date. */
@@ -68,7 +71,7 @@ export function buildAvlKey(
   to: string,
   travelClass: string,
   quota: string,
-  date: { day: number; month: number } // month is 1-indexed (e.g. August = 8)
+  date: { day: number; month: number }, // month is 1-indexed (e.g. August = 8)
 ): string {
   return `${trainNo}_${from}_${to}_${travelClass}_${quota}_${date.day}-${date.month}`;
 }
@@ -79,12 +82,16 @@ export function toAvlDate(isoDate: string): { day: number; month: number } {
   return { day: dd, month: mm };
 }
 
-function classifyStatus(status: string): { category: AvlStatusCategory; count: number | null } {
+function classifyStatus(status: string): {
+  category: AvlStatusCategory;
+  count: number | null;
+} {
   const s = status.trim().toUpperCase();
   if (s === "NOT AVAILABLE") return { category: "NOT_AVAILABLE", count: null };
   if (s.startsWith("AVAILABLE")) {
     const m = s.match(/AVAILABLE\s+(\d+)/);
-    return { category: "AVAILABLE", count: m ? Number(m[1]) : null };
+    const count = m ? Number(m[1]) : null;
+    return { category: count === 0 ? "NOT_AVAILABLE" : "AVAILABLE", count };
   }
   if (s.startsWith("REGRET")) return { category: "REGRET", count: null };
   if (s.includes("RAC")) {
@@ -114,12 +121,21 @@ export function parseAvlResponse(rawDataField: string): AvlParsedResponse {
 
     if (key.endsWith("_f")) {
       const baseKey = key.slice(0, -2);
-     const fields = value1.split("_");
-const estimatedFare = fields.length > 8 && !Number.isNaN(Number(fields[8])) ? Number(fields[8]) : null;
+      const fields = value1.split("_");
+      const estimatedFare =
+        fields.length > 8 && !Number.isNaN(Number(fields[8]))
+          ? Number(fields[8])
+          : null;
       fares.set(baseKey, { key: baseKey, estimatedFare, raw: fields });
     } else {
       const { category, count } = classifyStatus(value1);
-      availability.set(key, { key, category, count, rawStatus: value1, rawNums: value2 ?? "" });
+      availability.set(key, {
+        key,
+        category,
+        count,
+        rawStatus: value1,
+        rawNums: value2 ?? "",
+      });
     }
   }
 
@@ -138,7 +154,10 @@ const estimatedFare = fields.length > 8 && !Number.isNaN(Number(fields[8])) ? Nu
  *   - Referer: https://erail.in/ is sent; keeping it in case the server
  *     checks it.
  */
-export function buildAvlRequest(keys: string[]): { url: string; init: RequestInit } {
+export function buildAvlRequest(keys: string[]): {
+  url: string;
+  init: RequestInit;
+} {
   const withFareVariants = keys.flatMap((k) => [k, `${k}_f`]);
   const data = withFareVariants.join("~") + "~";
 
@@ -156,36 +175,73 @@ export function buildAvlRequest(keys: string[]): { url: string; init: RequestIni
   };
 }
 
-export async function fetchAvailability(keys: string[]): Promise<AvlParsedResponse> {
-  if (keys.length === 0) return { availability: new Map(), fares: new Map() };
-  const { url, init } = buildAvlRequest(keys);
-
-  console.log("[ERAIL API] CALL");
-  console.log("[ERAIL API] URL:", url);
-  console.log("[ERAIL API] Method:", init.method);
-  console.log("[ERAIL API] Keys:", keys.length);
-  console.log("[ERAIL API] Requests in this call: 1");
-  console.log("[ERAIL API] Sample keys:", keys.slice(0, 3));
-
-  const start = Date.now();
-  const res = await fetch(url, { ...init, signal: AbortSignal.timeout(15000) });
-  const rawText = await res.text();
-
-  console.log("[ERAIL API] Status:", res.status);
-  console.log("[ERAIL API] Duration:", `${Date.now() - start}ms`);
-  let json: { action: string; data: string };
-  try {
-    json = JSON.parse(rawText);
-  } catch {
-    throw new Error(
-      `s.erail.in/getvalue did not return valid JSON (status ${res.status}). ` +
-      `Raw response (first 300 chars): ${rawText.slice(0, 300)}`
-    );
-  }
-
-  if (!json.data) {
-    throw new Error(`s.erail.in/getvalue returned JSON with no "data" field: ${rawText.slice(0, 300)}`);
-  }
-
-  return parseAvlResponse(json.data);
+/** Bounded batches preserve successful seat observations when another batch times out.
+ * Only timetable candidates are cached; every invocation makes fresh seat requests. */
+export async function fetchAvailability(
+  keys: string[],
+  options: {
+    batchSize?: number;
+    concurrency?: number;
+    budgetMs?: number;
+    maxRequests?: number;
+  } = {},
+): Promise<AvlParsedResponse> {
+  const unique = [...new Set(keys)],
+    availability = new Map<string, AvlAvailability>(),
+    fares = new Map<string, AvlFare>();
+  const batchSize = Math.max(1, Math.min(200, options.batchSize ?? 200));
+  const concurrency = Math.max(1, Math.min(3, options.concurrency ?? 3));
+  const maxRequests = Math.max(1, Math.min(40, options.maxRequests ?? 40));
+  const budget = Math.max(1, Math.min(15000, options.budgetMs ?? 15000));
+  const started = Date.now(),
+    signal = AbortSignal.timeout(budget);
+  let cursor = 0,
+    requests = 0,
+    failedRequests = 0;
+  await Promise.all(
+    Array.from(
+      { length: Math.min(concurrency, Math.ceil(unique.length / batchSize)) },
+      async () => {
+        while (
+          cursor < unique.length &&
+          requests < maxRequests &&
+          !signal.aborted
+        ) {
+          const batch = unique.slice(cursor, cursor + batchSize);
+          cursor += batchSize;
+          requests++;
+          try {
+            const { url, init } = buildAvlRequest(batch);
+            const response = await fetch(url, { ...init, signal });
+            if (!response.ok)
+              throw new Error(`Availability HTTP ${response.status}`);
+            const json = await response.json();
+            if (typeof json.data !== "string")
+              throw new Error("Invalid availability response");
+            const parsed = parseAvlResponse(json.data),
+              observedAt = new Date().toISOString();
+            for (const key of batch) {
+              const seat = parsed.availability.get(key),
+                fare = parsed.fares.get(key);
+              if (seat) availability.set(key, { ...seat, observedAt });
+              if (fare) fares.set(key, fare);
+            }
+          } catch {
+            failedRequests++;
+          }
+        }
+      },
+    ),
+  );
+  const coverage = {
+    requested: unique.length,
+    returned: availability.size,
+    requests,
+    failedRequests,
+    complete: availability.size === unique.length,
+  };
+  console.log(
+    `[erail availability] ${coverage.returned}/${coverage.requested} keys in ${requests} bounded requests; ${Date.now() - started}ms; ${failedRequests} failed`,
+  );
+  return { availability, fares, coverage };
 }

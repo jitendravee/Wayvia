@@ -3,7 +3,7 @@ import {
   annotateWithAvailability,
   annotatePartialCoverage,
 } from "@/lib/availability";
-import { rankJourneys, buildNarrative } from "@/lib/score";
+import { rankJourneys, buildNarrative, summarizeSeats } from "@/lib/score";
 import { buildMapOverview } from "@/lib/mapOverview";
 import type { Mode } from "@/lib/graph/types";
 import type { SearchResponse } from "@/app/types";
@@ -19,6 +19,7 @@ import { createSearchCache, type CandidateGenerationResult } from "@/lib/cache";
 import { evaluateDoorCandidates } from "@/lib/journey/unified";
 import type { DoorPreferences } from "@/lib/door-to-door/types";
 import { rankDoorJourneys } from "./journey/door-ranking";
+import { isFutureDeparture } from "./journey/service-date";
 import { providerFailures } from "./transport/observations";
 
 /**
@@ -229,7 +230,14 @@ async function buildSearchResponseFromCandidateResult(
     modesAvailable,
     candidatesByMode,
   } = candidateResult;
-  const allCandidates = [...direct, ...viaHub, ...viaTwoHub, ...viaThreeHub];
+  const allCandidates = [
+    ...direct,
+    ...viaHub,
+    ...viaTwoHub,
+    ...viaThreeHub,
+  ].filter(
+    (c) => c.legs.length && isFutureDeparture(date, c.legs[0].depAbsMin),
+  );
 
   // If no candidates, handle the no-results case
   if (allCandidates.length === 0) {
@@ -273,6 +281,8 @@ async function buildSearchResponseFromCandidateResult(
       narrative: buildNarrative(null, 0, 0, 0, 0, partial.length, 0, 0),
       suggestion,
       results: null,
+      fullyConfirmedCount: 0,
+      seatSummary: summarizeSeats([]),
       mapOverview: [],
       partial: [], // Empty partial coverage when no candidates
     };
@@ -316,21 +326,22 @@ async function buildSearchResponseFromCandidateResult(
     maxDuration: maxDuration ?? null,
     transport: transport ?? "any",
   };
+  const eligibleJourneys = applyFilters(allAnnotated, frontendFilters);
   const doorEvaluation = params.door
     ? await evaluateDoorCandidates(
-        allAnnotated,
+        eligibleJourneys,
         params.date,
         params.door,
         params.onProgress,
       )
     : null;
   const filteredJourneys = applyFilters(
-    doorEvaluation?.journeys ?? allAnnotated,
+    doorEvaluation?.journeys ?? eligibleJourneys,
     frontendFilters,
   );
   const ranked = doorEvaluation
     ? rankDoorJourneys(filteredJourneys, sort)
-    : rankJourneys(filteredJourneys);
+    : rankJourneys(filteredJourneys, sort);
 
   // Compute counts from filtered results for the narrative
   const directCount = filteredJourneys.filter(
@@ -457,7 +468,8 @@ async function buildSearchResponseFromCandidateResult(
       twoConnection: viaTwoHubCount,
       threeConnection: viaThreeHubCount,
     },
-    fullyConfirmedCount: annotated.filter((j) => j.fullyConfirmed).length,
+    fullyConfirmedCount: ranked?.confirmedOnly.length ?? 0,
+    seatSummary: summarizeSeats(filteredJourneys),
     narrative,
     suggestion,
     warnings: doorEvaluation?.warnings,

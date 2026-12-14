@@ -1,8 +1,16 @@
 import type { AnnotatedJourney, Mode, RankedResults } from "../types";
+import {
+  journeySeatStatus,
+  journeySignature,
+  physicalChanges,
+} from "@/lib/score";
+export { journeySignature } from "@/lib/score";
 
 export type SortKey = "best" | "cheapest" | "fastest" | "fewestChanges";
-export type ConnectionFilter = "any" | "direct" | "oneChange" | "twoChanges" | "threeChanges";
-export type DepartureWindow = "any" | "morning" | "afternoon" | "evening" | "night";
+export type ConnectionFilter =
+  "any" | "direct" | "oneChange" | "twoChanges" | "threeChanges";
+export type DepartureWindow =
+  "any" | "morning" | "afternoon" | "evening" | "night";
 /** "mixed" = journeys that genuinely combine 2+ modes (e.g. train + bus), not just "any of train/bus/flight". */
 export type TransportFilter = "any" | Mode | "mixed";
 
@@ -59,20 +67,27 @@ export const TRANSPORT_OPTIONS: { value: TransportFilter; label: string }[] = [
   { value: "flight", label: "Flight" },
   { value: "mixed", label: "Mix (multimodal)" },
 ];
-export function journeySignature(j: AnnotatedJourney): string {
-  return j.legs.map((l) => `${l.trainNo || l.trainName}-${l.depAbsMin}-${l.arrAbsMin}`).join("|");
-}
 /** Which badge (if any) a journey card should show, relative to the rest of its result set. */
-export function tagFor(journey: AnnotatedJourney, ranked: RankedResults): string | undefined {
+export function tagFor(
+  journey: AnnotatedJourney,
+  ranked: RankedResults,
+): string | undefined {
   const sig = journeySignature(journey);
 
-  if (ranked.cheapest && journeySignature(ranked.cheapest) === sig) return "Cheapest";
-  if (ranked.fastest && journeySignature(ranked.fastest) === sig) return "Fastest";
-  if (ranked.easiest && journeySignature(ranked.easiest) === sig) return "Fewest changes";
-  if (ranked.mostReliable && journeySignature(ranked.mostReliable) === sig && journey.fullyConfirmed) {
+  if (ranked.cheapest && journeySignature(ranked.cheapest) === sig)
+    return "Cheapest";
+  if (ranked.fastest && journeySignature(ranked.fastest) === sig)
+    return "Fastest";
+  if (ranked.easiest && journeySignature(ranked.easiest) === sig)
+    return "Fewest changes";
+  if (
+    ranked.mostReliable &&
+    journeySignature(ranked.mostReliable) === sig &&
+    journeySeatStatus(journey) === "available"
+  ) {
     return "Most reliable";
   }
-  if (journey.fullyConfirmed) return "Confirmed";
+  if (journeySeatStatus(journey) === "available") return "Confirmed";
   return journey.connections === 0 ? "Direct backup" : "Backup route";
 }
 export const DEPARTURE_WINDOW_LABEL: Record<DepartureWindow, string> = {
@@ -107,30 +122,61 @@ function inWindow(hour: number, window: DepartureWindow): boolean {
   }
 }
 
-function matchesTransport(journey: AnnotatedJourney, transport: TransportFilter): boolean {
+function matchesTransport(
+  journey: AnnotatedJourney,
+  transport: TransportFilter,
+): boolean {
   if (transport === "any") return true;
   if (transport === "mixed") return journey.modesUsed.length > 1;
   return journey.modesUsed.length === 1 && journey.modesUsed[0] === transport;
 }
 
-export function applyFilters(journeys: AnnotatedJourney[], filters: FilterState): AnnotatedJourney[] {
+export function applyFilters(
+  journeys: AnnotatedJourney[],
+  filters: FilterState,
+): AnnotatedJourney[] {
   let out = journeys.filter((j) => {
-    if (filters.connections === "direct" && j.connections !== 0) return false;
-    if (filters.connections === "oneChange" && j.connections > 1) return false;
-    if (filters.connections === "twoChanges" && j.connections > 2) return false;
-    if (filters.connections === "threeChanges" && j.connections > 3) return false;
-    if (filters.confirmedOnly && !j.fullyConfirmed) return false;
-    if (filters.departure !== "any" && !inWindow(departureHour(j), filters.departure)) return false;
-    if (filters.arrival !== "any" && !inWindow(arrivalHour(j), filters.arrival)) return false;
-    if (filters.maxFare !== null && j.totalFare !== null && j.totalFare > filters.maxFare) return false;
-    if (filters.maxDuration !== null && j.totalDurationMin > filters.maxDuration) return false;
+    if (filters.connections === "direct" && physicalChanges(j) !== 0)
+      return false;
+    if (filters.connections === "oneChange" && physicalChanges(j) > 1)
+      return false;
+    if (filters.connections === "twoChanges" && physicalChanges(j) > 2)
+      return false;
+    if (filters.connections === "threeChanges" && physicalChanges(j) > 3)
+      return false;
+    if (
+      filters.confirmedOnly &&
+      (journeySeatStatus(j) !== "available" ||
+        j.connectionSupport === "infeasible")
+    )
+      return false;
+    if (
+      filters.departure !== "any" &&
+      !inWindow(departureHour(j), filters.departure)
+    )
+      return false;
+    if (filters.arrival !== "any" && !inWindow(arrivalHour(j), filters.arrival))
+      return false;
+    if (
+      filters.maxFare !== null &&
+      j.totalFare !== null &&
+      j.totalFare > filters.maxFare
+    )
+      return false;
+    if (
+      filters.maxDuration !== null &&
+      j.totalDurationMin > filters.maxDuration
+    )
+      return false;
     if (!matchesTransport(j, filters.transport)) return false;
     return true;
   });
 
   switch (filters.sort) {
     case "cheapest":
-      out = [...out].sort((a, b) => (a.totalFare ?? Infinity) - (b.totalFare ?? Infinity));
+      out = [...out].sort(
+        (a, b) => (a.totalFare ?? Infinity) - (b.totalFare ?? Infinity),
+      );
       break;
     case "fastest":
       out = [...out].sort((a, b) => a.totalDurationMin - b.totalDurationMin);
@@ -147,12 +193,16 @@ export function applyFilters(journeys: AnnotatedJourney[], filters: FilterState)
 }
 
 export function maxFareInSet(journeys: AnnotatedJourney[]): number {
-  const fares = journeys.map((j) => j.totalFare).filter((f): f is number => f !== null);
+  const fares = journeys
+    .map((j) => j.totalFare)
+    .filter((f): f is number => f !== null);
   return fares.length > 0 ? Math.max(...fares) : 0;
 }
 
 export function maxDurationInSet(journeys: AnnotatedJourney[]): number {
-  return journeys.length > 0 ? Math.max(...journeys.map((j) => j.totalDurationMin)) : 0;
+  return journeys.length > 0
+    ? Math.max(...journeys.map((j) => j.totalDurationMin))
+    : 0;
 }
 
 export interface TaggedJourney {
@@ -160,34 +210,27 @@ export interface TaggedJourney {
   tag: string;
 }
 
-/** Lead cards for page 1: one distinct card each for Best match / Cheapest /
- *  Fastest / Fewest changes (skipping any that are duplicates of an earlier
- *  pick), then the rest of the candidate set in the server's original
- *  order, each tagged relative to the full set. Mirrors the mapOverview
- *  curation the backend already does. */
-export function buildLeadList(ranked: RankedResults): TaggedJourney[] {
-  const seen = new Set<string>();
-  const leads: TaggedJourney[] = [];
-
-  const tryAdd = (journey: AnnotatedJourney | undefined | null, tag: string) => {
-    if (!journey) return;
+/** Keep the server's global availability order and page boundary intact.
+ * Highlights label their existing cards; they never insert out-of-page cards above available seats. */
+export function buildLeadList(
+  ranked: RankedResults,
+  limit = Infinity,
+): TaggedJourney[] {
+  const seen = new Set<string>(),
+    result: TaggedJourney[] = [];
+  const bestSignature = journeySignature(ranked.bestOverall);
+  for (const journey of ranked.all) {
     const sig = journeySignature(journey);
-    if (seen.has(sig)) return;
+    if (seen.has(sig)) continue;
     seen.add(sig);
-    leads.push({ journey, tag });
-  };
-
-  tryAdd(ranked.bestOverall, "Best overall");
-  tryAdd(ranked.cheapest, "Cheapest");
-  tryAdd(ranked.fastest, "Fastest");
-  tryAdd(ranked.easiest, "Fewest changes");
-
-  const rest = ranked.all
-    .filter((j) => !seen.has(journeySignature(j)))
-    .map((j) => {
-      seen.add(journeySignature(j));
-      return { journey: j, tag: tagFor(j, ranked) ?? "Alternative" };
+    result.push({
+      journey,
+      tag:
+        bestSignature === sig
+          ? "Best overall"
+          : (tagFor(journey, ranked) ?? "Alternative"),
     });
-
-  return [...leads, ...rest];
+    if (result.length >= limit) break;
+  }
+  return result;
 }

@@ -48,3 +48,12 @@ export function runsOnBoardingDate(
   }
   return runningDays.length === 7 && runningDays[index] === "1";
 }
+
+/** The planned boarding instant uses IST, independently of the server's time zone. */
+export function isFutureDeparture(
+  date: string,
+  depAbsMin: number,
+  now = Date.now(),
+) {
+  return Date.parse(date + "T00:00:00+05:30") + depAbsMin * 60000 > now;
+}

@@ -1,100 +1,228 @@
 import type { AnnotatedJourney } from "./availability";
 
+export type JourneySeatStatus =
+  "available" | "rac" | "waitlist" | "unknown" | "unavailable";
+export type JourneySort = "best" | "cheapest" | "fastest" | "fewestChanges";
+const SEAT_ORDER: Record<JourneySeatStatus, number> = {
+  available: 0,
+  rac: 1,
+  waitlist: 2,
+  unknown: 3,
+  unavailable: 4,
+};
+export const SEAT_LABEL: Record<JourneySeatStatus, string> = {
+  available: "Seats available on every leg",
+  rac: "RAC on one or more legs",
+  waitlist: "Waitlisted on one or more legs",
+  unknown: "Seat availability incomplete",
+  unavailable: "Unavailable on one or more legs",
+};
+/** Classify the weakest intercity leg. A legacy boolean cannot establish seat availability. */
+export function journeySeatStatus(
+  j: Pick<AnnotatedJourney, "legs">,
+): JourneySeatStatus {
+  if (!j.legs.length) return "unknown";
+  let status: JourneySeatStatus = "available";
+  for (const leg of j.legs) {
+    const a = leg.availability;
+    const next: JourneySeatStatus =
+      leg.isGap || leg.source === "mock"
+        ? "unknown"
+        : a?.category === "AVAILABLE"
+          ? a.count !== null && a.count <= 0
+            ? "unavailable"
+            : "available"
+          : a?.category === "RAC"
+            ? "rac"
+            : a?.category === "WAITLIST"
+              ? "waitlist"
+              : a?.category === "NOT_AVAILABLE" || a?.category === "REGRET"
+                ? "unavailable"
+                : "unknown";
+    if (SEAT_ORDER[next] > SEAT_ORDER[status]) status = next;
+  }
+  return status;
+}
+export const seatPriority = (j: Pick<AnnotatedJourney, "legs">) =>
+  SEAT_ORDER[journeySeatStatus(j)];
+export const physicalChanges = (j: AnnotatedJourney) =>
+  j.legs
+    .slice(1)
+    .reduce(
+      (n, leg, i) =>
+        n +
+        Number(
+          !(
+            leg.isSameTrainSplit &&
+            leg.trainNo === j.legs[i].trainNo &&
+            (j.legs[i].deboardingStation || j.legs[i].to) ===
+              (leg.boardingStation || leg.from)
+          ),
+        ),
+      0,
+    );
+export const journeyDuration = (j: AnnotatedJourney) =>
+  j.doorDurationMin ?? j.totalDurationMin;
+const localGrade = (j: AnnotatedJourney) =>
+  ({ supported: 0, estimated: 1, incomplete: 2, infeasible: 3 })[
+    j.connectionSupport || "incomplete"
+  ];
+/** Physical stations and dated legs distinguish separate tickets on the same train. */
+export function journeySignature(j: Pick<AnnotatedJourney, "legs">): string {
+  return JSON.stringify(
+    j.legs.map((l) => [
+      l.mode,
+      l.trainNo,
+      l.from,
+      l.to,
+      l.boardingStation,
+      l.deboardingStation,
+      l.depAbsMin,
+      l.arrAbsMin,
+    ]),
+  );
+}
+export interface SeatSummary {
+  available: number;
+  rac: number;
+  waitlist: number;
+  unknown: number;
+  unavailable: number;
+  infeasible: number;
+  total: number;
+  checkedAt?: string;
+}
+export function summarizeSeats(journeys: AnnotatedJourney[]): SeatSummary {
+  const summary: SeatSummary = {
+    available: 0,
+    rac: 0,
+    waitlist: 0,
+    unknown: 0,
+    unavailable: 0,
+    infeasible: 0,
+    total: journeys.length,
+  };
+  let oldest = Infinity;
+  for (const j of journeys) {
+    if (j.connectionSupport === "infeasible") summary.infeasible++;
+    else summary[journeySeatStatus(j)]++;
+    for (const leg of j.legs) {
+      if (!leg.availability || !leg.observedAt) continue;
+      const observed = Date.parse(leg.observedAt);
+      if (Number.isFinite(observed)) oldest = Math.min(oldest, observed);
+    }
+  }
+  if (Number.isFinite(oldest))
+    summary.checkedAt = new Date(oldest).toISOString();
+  return summary;
+}
 export interface RankedResults {
   bestOverall: AnnotatedJourney;
-  cheapest: AnnotatedJourney | null; // null if no journey has full fare data
+  cheapest: AnnotatedJourney | null;
   fastest: AnnotatedJourney;
   easiest: AnnotatedJourney;
-  mostReliable: AnnotatedJourney; // best confirmed journey, or bestOverall if none confirmed
-  confirmedOnly: AnnotatedJourney[]; // fullyConfirmed === true, sorted by bestOverall order
+  mostReliable: AnnotatedJourney;
+  confirmedOnly: AnnotatedJourney[];
   all: AnnotatedJourney[];
-  /**
-   * Journeys worth mentioning as "here's another way" alongside whatever
-   * the user's top pick is — e.g. noticeably cheaper, or a backup with
-   * open seats when the top pick is waitlisted. Never empty if `all` has
-   * more than one journey.
-   */
   alternatives: AnnotatedJourney[];
 }
-
-/**
- * Ranking philosophy:
- * - Prefer fully-confirmed journeys over waitlisted/unknown ones.
- * - Among confirmed journeys, balance fare and duration.
- * - Waitlisted-but-structurally-valid journeys are still surfaced (never
- *   silently dropped) since a WL2 on a good train is often worth showing,
- *   just ranked below anything actually confirmed.
- * - Alternatives are computed regardless of whether the top pick looks
- *   fine — a cheaper or more reliable option is worth surfacing even when
- *   the "best" journey is a perfectly good direct train.
- */
-export function rankJourneys(journeys: AnnotatedJourney[]): RankedResults | null {
-  if (journeys.length === 0) return null;
-
-  const withFare = journeys.filter((j) => j.totalFare !== null);
-  const confirmedOnly = journeys.filter((j) => j.fullyConfirmed);
-
-  const fastest = [...journeys].sort((a, b) => a.totalDurationMin - b.totalDurationMin)[0];
-  const easiest = [...journeys].sort((a, b) => a.connections - b.connections)[0];
-  const cheapest = withFare.length > 0 ? [...withFare].sort((a, b) => (a.totalFare ?? 0) - (b.totalFare ?? 0))[0] : null;
-
-  // Large searches exceed argument limits when spreading 100k+ candidates into Math.max.
-  const maxDuration = journeys.reduce((max, j) => Math.max(max, j.totalDurationMin), -Infinity);
-  const maxFare = withFare.length > 0 ? withFare.reduce((max, j) => Math.max(max, j.totalFare ?? 0), -Infinity) : 1;
-
-  function balancedScore(j: AnnotatedJourney): number {
-    const durationScore = j.totalDurationMin / maxDuration;
-    const fareScore = j.totalFare !== null ? j.totalFare / maxFare : 0.5; // neutral if unknown
-    // Same-train splits do not require physical train changes, so zero physical transfer penalty!
-    const effectiveConnections = j.extensionType === "same_train_split" ? 0 : j.connections;
-    const connectionPenalty = effectiveConnections * 0.1;
-    const confirmedBonus = j.fullyConfirmed ? -0.3 : j.hasBlockedLeg ? 0.4 : 0;
-    // Small bonus for seamless same-train split and origin extension
-    const extensionBonus =
-      j.extensionType === "same_train_split" ? -0.15 : j.extensionType === "origin_extension" ? -0.1 : 0;
-    const gapPenalty = j.hasGaps ? 0.15 : 0;
-
-    return durationScore * 0.4 + fareScore * 0.4 + connectionPenalty + confirmedBonus + extensionBonus + gapPenalty;
-  }
-
-  const allSorted = [...journeys].sort((a, b) => balancedScore(a) - balancedScore(b));
-  const bestOverall = allSorted[0];
-  const sortedConfirmed = [...confirmedOnly].sort((a, b) => balancedScore(a) - balancedScore(b));
-  const mostReliable = sortedConfirmed[0] ?? bestOverall;
-
-  // Alternatives: anything meaningfully different from bestOverall - cheaper,
-  // fewer connections while still confirmed, or a backup when bestOverall isn't confirmed.
-  const alternatives: AnnotatedJourney[] = [];
-  const seen = new Set<string>();
-  for (const journey of allSorted) {
-    if (journey === bestOverall) continue;
-    // Preserve the original equality rule: same ordered service numbers.
-    const key = JSON.stringify(journey.legs.map((leg) => leg.trainNo));
+/** Availability is a strict group, never a score bonus that price or speed can outweigh.
+ * Impossible connections are always last. User sort applies within each seat group. */
+export function rankJourneys(
+  journeys: AnnotatedJourney[],
+  sort: JourneySort = "best",
+): RankedResults | null {
+  if (!journeys.length) return null;
+  const maxDuration = journeys.reduce(
+    (max, j) => Math.max(max, journeyDuration(j)),
+    1,
+  );
+  const maxFare = journeys.reduce(
+    (max, j) => Math.max(max, j.totalFare ?? 0),
+    1,
+  );
+  const values = new Map(
+    journeys.map((j) => [
+      j,
+      {
+        seat: seatPriority(j),
+        grade: localGrade(j),
+        changes: physicalChanges(j),
+        duration: journeyDuration(j),
+        score:
+          (journeyDuration(j) / maxDuration) * 0.45 +
+          (j.totalFare === null ? 0.5 : j.totalFare / maxFare) * 0.35 +
+          physicalChanges(j) * 0.1,
+      },
+    ]),
+  );
+  const metric = (a: AnnotatedJourney, b: AnnotatedJourney) => {
+    const x = values.get(a)!,
+      y = values.get(b)!;
+    return sort === "cheapest"
+      ? (a.totalFare ?? Infinity) - (b.totalFare ?? Infinity)
+      : sort === "fastest"
+        ? x.duration - y.duration
+        : sort === "fewestChanges"
+          ? x.changes - y.changes
+          : x.score - y.score;
+  };
+  const all = [...journeys].sort((a, b) => {
+    const x = values.get(a)!,
+      y = values.get(b)!;
+    return (
+      Number(x.grade === 3) - Number(y.grade === 3) ||
+      x.seat - y.seat ||
+      x.grade - y.grade ||
+      metric(a, b) ||
+      x.duration - y.duration ||
+      x.changes - y.changes ||
+      (a.totalFare ?? Infinity) - (b.totalFare ?? Infinity)
+    );
+  });
+  const bestOverall = all[0],
+    best = values.get(bestOverall)!;
+  // Highlights come from the leading seat group; none can promote a waitlisted shortcut.
+  const pool = all.filter((j) => {
+    const v = values.get(j)!;
+    return (v.grade === 3) === (best.grade === 3) && v.seat === best.seat;
+  });
+  const fastest = pool.reduce((a, b) =>
+    journeyDuration(b) < journeyDuration(a) ? b : a,
+  );
+  const easiest = pool.reduce((a, b) =>
+    physicalChanges(b) < physicalChanges(a) ? b : a,
+  );
+  const withFare = pool.filter((j) => j.totalFare !== null);
+  const cheapest = withFare.length
+    ? withFare.reduce((a, b) => (b.totalFare! < a.totalFare! ? b : a))
+    : null;
+  const confirmedOnly = all.filter(
+    (j) => values.get(j)!.seat === 0 && values.get(j)!.grade !== 3,
+  );
+  const alternatives: AnnotatedJourney[] = [],
+    seen = new Set<string>();
+  for (const j of all) {
+    if (j === bestOverall) continue;
+    const key = JSON.stringify(j.legs.map((l) => l.trainNo));
     if (seen.has(key)) continue;
     seen.add(key);
-    alternatives.push(journey);
+    alternatives.push(j);
     if (alternatives.length === 4) break;
   }
-
   return {
     bestOverall,
     cheapest,
     fastest,
     easiest,
-    mostReliable,
-    confirmedOnly: sortedConfirmed,
-    all: allSorted,
+    mostReliable: confirmedOnly[0] ?? bestOverall,
+    confirmedOnly,
+    all,
     alternatives,
   };
 }
 
-/**
- * Builds the human-facing narrative for a search. Always reassuring, never
- * a bare "no results" — if nothing structurally feasible was found, this
- * still gives the person something to do next. If results exist, it calls
- * out anything worth knowing beyond just "here's the best one" (e.g. a
- * meaningfully cheaper alternative even though direct trains exist).
- */
+/** Explain observed seats without treating a timetable or waitlist as a bookable seat. */
 export function buildNarrative(
   ranked: RankedResults | null,
   directCount: number,
@@ -103,73 +231,52 @@ export function buildNarrative(
   availableCount = 0,
   partialCount = 0,
   twoHubCount = 0,
-  threeHubCount = 0
+  threeHubCount = 0,
 ): { headline: string; detail: string } {
   if (!ranked) {
-    if (structuralCount > 0 && availableCount === 0) {
-      // Routes exist, we just don't have confirmed seats on any of them right now.
+    if (structuralCount > 0 && availableCount === 0)
       return {
-        headline: `Found ${structuralCount} route${structuralCount === 1 ? "" : "s"}, but no confirmed seats right now — no worries, this changes fast.`,
+        headline: "No journeys match your current filters.",
         detail:
-          "Seats open up as people cancel or quota releases happen, so it's worth checking again closer to your date. Waitlisted and RAC options exist for this route too — we're just not showing those yet until that status gets cleaner handling here.",
+          "Remove the available-seats-only filter, change class or quota, or widen the departure and connection limits to see alternatives.",
       };
-    }
-    if (partialCount > 0) {
+    if (partialCount > 0)
       return {
-        headline: `No complete route found yet, but ${partialCount} real train${partialCount === 1 ? "" : "s"} cover part of the way.`,
+        headline: `No complete journey found; ${partialCount} services cover part of the route.`,
         detail:
-          "No direct or fully-connecting train matched this date, even after checking nearby junctions and real route data — but some of the leg-by-leg matches below are genuinely running trains that get you partway there. Worth combining with a manual search for the remaining leg, or widening \"junctions to explore\" and trying again.",
+          "Partial matches need another service to complete the journey. Try more junctions or a different date.",
       };
-    }
     return {
-      headline: "No trains found for this route on this date — no worries, here's what to try.",
+      headline: "No complete journey found for this search.",
       detail:
-        "Nothing came back structurally feasible, direct, via a nearby junction, or via a second connection. Try a nearby date, double check the station codes, or widen the hub search. As soon as bus and flight results are wired in, they'll show up here automatically as a backup for this exact search.",
+        "Try nearby terminals, another date or a wider junction search. Provider coverage may be incomplete.",
     };
   }
-
-  const { bestOverall, cheapest, mostReliable } = ranked;
-
-  if (directCount === 0 && viaHubCount === 0 && twoHubCount === 0 && threeHubCount > 0) {
+  const summary = summarizeSeats(ranked.all);
+  const connecting = viaHubCount + twoHubCount + threeHubCount;
+  if (summary.available)
     return {
-      headline: `Nothing simpler worked — but a 3-junction route gets you there.`,
-      detail: "We had to go three connections deep to find this one, so double-check every transfer window, but it's a real, running option.",
+      headline: `${summary.available} journey${summary.available === 1 ? " has" : "s have"} seats available on every leg.`,
+      detail: `Available-seat journeys appear first, across ${directCount} direct and ${connecting} connecting candidates. Check each ticket with the booking provider before purchasing.`,
     };
-  }
-
-  if (directCount === 0 && twoHubCount > 0 && viaHubCount === 0) {
+  if (summary.rac)
     return {
-      headline: `No direct or single-junction trains today — but a 2-junction route gets you there.`,
-      detail: "We had to go two connections deep to find this one, so double-check the transfer windows, but it's a real, running option.",
+      headline: "No all-available journey found; RAC options appear first.",
+      detail:
+        "RAC is shown separately from an available seat. Try another class, quota or a wider junction search for more combinations.",
     };
-  }
-
-  if (directCount === 0) {
+  if (summary.waitlist)
     return {
-      headline: `No direct trains today, but there's a way through — ${viaHubCount} connecting option${viaHubCount === 1 ? "" : "s"} found.`,
-      detail: "No worries — we built out routes via nearby junctions and checked real seat availability on all of them, so you're not stuck.",
+      headline:
+        "No all-available or RAC journey found; these options include waitlisted legs.",
+      detail:
+        "A waitlisted connection does not establish a usable seat. Change class, quota or search depth, or refresh the latest observations.",
     };
-  }
-
-  if (cheapest && bestOverall.totalFare !== null && cheapest.totalFare !== null && cheapest !== bestOverall) {
-    const savings = bestOverall.totalFare - cheapest.totalFare;
-    if (savings > 0) {
-      return {
-        headline: `Direct trains are running fine — but there's a cheaper way too.`,
-        detail: `The top pick works, but a connecting route saves about ₹${savings}. Both are listed below so you can pick what matters more today: speed or price.`,
-      };
-    }
-  }
-
-  if (!bestOverall.fullyConfirmed && mostReliable.fullyConfirmed) {
-    return {
-      headline: "Top match has a waitlisted leg — here's a fully confirmed backup.",
-      detail: "We didn't stop at the first option. A slower or slightly pricier route below is fully confirmed right now if you'd rather not risk the waitlist.",
-    };
-  }
-
   return {
-    headline: "Found a solid match, plus a few backups in case anything changes.",
-    detail: "Availability shifts fast, so alternatives are listed below too — not just the single best pick.",
+    headline: summary.unknown
+      ? "Routes found, but no complete seat availability is established."
+      : "No available-seat journey found in these results.",
+    detail:
+      "Unknown and unavailable legs stay visible as alternatives. Refresh availability or try another class, date or junction search.",
   };
 }

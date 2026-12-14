@@ -1,6 +1,8 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import { todayIso } from "@/lib/date";
+import { dateAtOffset } from "@/lib/journey/service-date";
 import { ArrowRight } from "lucide-react";
 import type { StopEntry } from "./JourneyStopsForm";
 import JourneyStopsForm from "./JourneyStopsForm";
@@ -213,6 +215,31 @@ export default function SearchForm({
           captionClassName={glassCaption}
           searchButton={searchButton}
         />
+        {!multi && (
+          <div className="mt-3 flex flex-wrap items-center gap-2 text-xs text-slate-600">
+            <span>Leaving soon?</span>
+            {[
+              { label: "Today", offset: 0 },
+              { label: "Tomorrow", offset: 1 },
+            ].map(({ label, offset }) => (
+              <button
+                key={label}
+                type="button"
+                disabled={loading}
+                aria-pressed={values.date === dateAtOffset(todayIso(), offset)}
+                onClick={() =>
+                  handleStopsChange([
+                    { ...stops[0], date: dateAtOffset(todayIso(), offset) },
+                  ])
+                }
+                className="min-h-9 rounded-lg border border-slate-200 px-3 font-semibold text-violet aria-pressed:border-violet aria-pressed:bg-violet-50 disabled:opacity-50"
+              >
+                {label}
+              </button>
+            ))}
+            <span>Available seats are ranked first.</span>
+          </div>
+        )}
         {invalid && (
           <p className="mt-2 font-sans text-[11px] text-signal-red">
             {multi
