@@ -178,6 +178,7 @@ export function PageInner() {
   async function doMultiSearch(
     legs: TripLeg[],
     transportOverride?: TransportFilter,
+    effective = form,
   ) {
     if (activeSearchAbortRef.current) {
       activeSearchAbortRef.current.abort();
@@ -191,12 +192,12 @@ export function PageInner() {
       const activeTransport = transportOverride ?? initialTransport;
       const params = new URLSearchParams({
         legs: JSON.stringify(legs),
-        class: form.travelClass,
-        quota: form.quota,
-        maxHubs: String(form.maxHubs),
-        maxConnections: String(form.maxConnections),
+        class: effective.travelClass,
+        quota: effective.quota,
+        maxHubs: String(effective.maxHubs),
+        maxConnections: String(effective.maxConnections),
         pageSize: String(PAGE_SIZE),
-        modes: form.modes.join(","),
+        modes: effective.modes.join(","),
       });
       if (activeTransport) {
         params.set("transport", activeTransport);
@@ -207,17 +208,17 @@ export function PageInner() {
           plannedJourney(
             {
               ...leg,
-              travelClass: form.travelClass,
-              quota: form.quota,
-              maxHubs: form.maxHubs,
-              maxConnections: form.maxConnections,
+              travelClass: effective.travelClass,
+              quota: effective.quota,
+              maxHubs: effective.maxHubs,
+              maxConnections: effective.maxConnections,
               page: 1,
               pageSize: PAGE_SIZE,
-              modes: form.modes,
+              modes: effective.modes,
               transport: activeTransport,
-              door: form.door
+              door: effective.door
                 ? {
-                    ...form.door,
+                    ...effective.door,
                     includeFirstMile: i === 0,
                     includeLastMile: i === legs.length - 1,
                   }
@@ -278,21 +279,27 @@ export function PageInner() {
               ? (transportRaw.toLowerCase() as TransportFilter)
               : null;
 
-          if (cls || quota || transport) {
-            setForm((f) => ({
-              ...f,
-              ...(cls ? { travelClass: cls.toUpperCase() } : {}),
-              ...(quota ? { quota: quota.toUpperCase() } : {}),
-              ...(transport === "train" ? { modes: ["train"] } : {}),
-            }));
-          }
+          const effective: SearchFormValues = {
+            ...form,
+            from: parsed[0].from,
+            to: parsed.at(-1)!.to,
+            date: parsed[0].date,
+            ...(cls ? { travelClass: cls.toUpperCase() } : {}),
+            ...(quota ? { quota: quota.toUpperCase() } : {}),
+            ...(transport === "train" ? { modes: ["train"] } : {}),
+          };
+          setForm(effective);
           if (transport) setInitialTransport(transport);
           setExtraStops(
             parsed
-              .slice(1)
-              .map((l, i) => ({ id: `url-${i}`, to: l.to, date: l.date })),
+              .slice(0, -1)
+              .map((l, i) => ({
+                id: `url-${i}`,
+                to: l.to,
+                date: parsed[i + 1].date,
+              })),
           );
-          doMultiSearch(parsed, transport ?? undefined);
+          doMultiSearch(parsed, transport ?? undefined, effective);
           return;
         }
       } catch {
