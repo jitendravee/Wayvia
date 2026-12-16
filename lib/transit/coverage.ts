@@ -1,8 +1,14 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import manifest from "../../data/transit/sources.json";
+import { publishedTransitMetadata } from "./database-feeds";
+import {
+  busSearchEnabled,
+  IXIGO_BUS_CONTRACT,
+} from "../providers/ixigo/config";
 
 export async function coverage() {
+  const published = await publishedTransitMetadata().catch(() => []);
   const sources = await Promise.all(
     manifest.sources.map(async (source) => {
       let meta: Record<string, unknown> = {};
@@ -17,7 +23,9 @@ export async function coverage() {
             "utf8",
           ),
         );
-      } catch {}
+      } catch {
+        meta = published.find((m) => m.id === source.id) ?? {};
+      }
       const today = new Date(Date.now() + 330 * 60000)
         .toISOString()
         .slice(0, 10)
@@ -80,11 +88,8 @@ export async function coverage() {
       {
         id: "ixigo",
         mode: "bus",
-        status:
-          process.env.IXIGO_CONTRACT_VERIFIED === "1"
-            ? "enabled"
-            : "unverified",
-        note: "Service request contract must be validated before production use.",
+        status: busSearchEnabled() ? "website-connector" : "disabled",
+        note: `${IXIGO_BUS_CONTRACT}; dated public website observations. Seat/fare checks can fail or change before booking.`,
       },
       {
         id: "flights",

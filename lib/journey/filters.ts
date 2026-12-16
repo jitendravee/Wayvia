@@ -31,6 +31,8 @@ export interface SearchFilters {
 
   /** Minutes required between one leg's arrival and the next leg's departure. Conservative and mode-pair-independent for this first implementation (see lib/journey/connectionValidator.ts) rather than modeling exact distance between e.g. a specific railway station and a specific bus stand within the same Place — that's a real future improvement, not implemented here. */
   transferBufferMin: number;
+  /** Maximum wait including the boarding buffer; undefined leaves the caller unrestricted. */
+  maxTransferMin?: number;
 }
 
 export const DEFAULT_TRANSFER_BUFFER_MIN = 30;

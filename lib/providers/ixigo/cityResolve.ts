@@ -9,7 +9,10 @@ export interface IxigoCityMatch {
 
 /** City ids are effectively permanent — a day's cache just saves a network round trip on every repeat search for the same city. */
 const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
-const cache = new Map<string, { value: IxigoCityMatch | null; expiresAt: number }>();
+const cache = new Map<
+  string,
+  { value: IxigoCityMatch | null; expiresAt: number }
+>();
 
 /**
  * "Pune Junction" -> "Pune"
@@ -29,7 +32,12 @@ export function cityNameFromStationName(name: string): string {
   // the comma is the actual city.
   if (n.includes(",")) n = n.split(",").pop()!.trim();
   n = n.replace(/\(.*?\)/g, "").trim();
-  n = n.replace(/\b(Junction|Jn|Central|Terminus|Cantt|Cantonment|City|Town|Charbagh|Fort|Main|Terminal|Camp|Alambagh)\b\.?/gi, "").trim();
+  n = n
+    .replace(
+      /\b(Junction|Jn|Central|Terminus|Cantt|Cantonment|City|Town|Charbagh|Fort|Main|Terminal|Camp|Alambagh)\b\.?/gi,
+      "",
+    )
+    .trim();
   n = n.replace(/\s{2,}/g, " ").trim();
   return n || name;
 }
@@ -61,7 +69,9 @@ function scoreMatch(query: string, r: IxigoAutocompleteResult): number {
  * network hiccup) just returns null, and the bus provider treats that as
  * "no bus coverage for this pair" rather than failing the whole search.
  */
-export async function resolveIxigoCity(stationCode: string): Promise<IxigoCityMatch | null> {
+export async function resolveIxigoCity(
+  stationCode: string,
+): Promise<IxigoCityMatch | null> {
   const code = stationCode.trim().toUpperCase();
   const cached = cache.get(code);
   if (cached && cached.expiresAt > Date.now()) return cached.value;
@@ -86,6 +96,9 @@ export async function resolveIxigoCity(stationCode: string): Promise<IxigoCityMa
     value = null;
   }
 
-  cache.set(code, { value, expiresAt: Date.now() + CACHE_TTL_MS });
+  cache.set(code, {
+    value,
+    expiresAt: Date.now() + (value ? CACHE_TTL_MS : 30_000),
+  });
   return value;
 }

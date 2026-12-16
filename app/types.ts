@@ -39,6 +39,7 @@ export interface AnnotatedLeg {
   source?: "live" | "mock";
   boardingPoint?: import("@/lib/door-to-door/types").DoorPoint;
   alightingPoint?: import("@/lib/door-to-door/types").DoorPoint;
+  busStopOptions?: import("@/lib/graph/types").Leg["busStopOptions"];
   /** null for non-train legs — there's no erail key involved for bus/flight (mock or real). */
   avlKey: string | null;
   availability: AvlAvailability | null;

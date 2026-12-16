@@ -1,6 +1,6 @@
 import type { Leg } from "../../graph/types";
 import type { AvlAvailability, AvlStatusCategory } from "../../erail/avl";
-import type { IxigoServiceDetail, IxigoAutocompleteResult } from "./types";
+import type { IxigoV3Service } from "./types";
 import { minutesToHHMM } from "../types";
 import { ixigoAutocomplete } from "./client";
 
@@ -53,78 +53,109 @@ export function setIxigoCityId(cityLabel: string, cityId: number): void {
  * Returns null (rather than throwing) for a malformed entry — one bad
  * record from ixigo shouldn't drop every other bus on the list.
  */
-export function mapIxigoServiceToLeg(item: IxigoServiceDetail, from: string, to: string, searchDate: string): Leg | null {
+export function mapIxigoServiceToLeg(
+  item: IxigoV3Service,
+  from: string,
+  to: string,
+  searchDate: string,
+  observedAt = new Date().toISOString(),
+): Leg | null {
   const midnightMs = istMidnightEpochMs(searchDate);
-
-  const depMs = item.startTimestamp ? item.startTimestamp * 1000 : Date.parse(item.startTimeDateFormat);
-  if (!depMs || Number.isNaN(depMs)) return null;
-
-  let arrMs = item.arriveTimestamp ? item.arriveTimestamp * 1000 : NaN;
-  if (Number.isNaN(arrMs)) {
-    // No arrival timestamp — fall back to departure + travelTime ("HH:MM:SS").
-    const [h, m, s] = (item.travelTime ?? "0:0:0").split(":").map(Number);
-    arrMs = depMs + ((h || 0) * 60 + (m || 0)) * 60000 + (s || 0) * 1000;
-  }
+  const timing = item.timings;
+  if (
+    !timing ||
+    !item.serviceKey ||
+    !timing.startTimeDateFormat?.endsWith("+05:30")
+  )
+    return null;
+  const depMs = Date.parse(timing.startTimeDateFormat);
+  if (!Number.isFinite(depMs)) return null;
+  const duration = timing.travelTime?.match(/^(\d{1,3}):(\d{2}):(\d{2})$/);
+  if (!duration || Number(duration[2]) >= 60 || Number(duration[3]) >= 60)
+    return null;
+  const durationMs =
+    (Number(duration[1]) * 3600 +
+      Number(duration[2]) * 60 +
+      Number(duration[3])) *
+    1000;
+  if (durationMs <= 0 || durationMs > 72 * 3600_000) return null;
+  // v3's arriveTimestamp is a naive arrival clock encoded as UTC (330
+  // minutes late in the captured response). Use duration only when its
+  // resulting IST arrival agrees with the provider's displayed clock.
+  const arrMs = depMs + durationMs;
+  const arrivalClock = new Date(arrMs + 330 * 60000)
+    .toISOString()
+    .slice(11, 16);
+  if (arrivalClock !== timing.arriveTimeTwfFormat) return null;
 
   const depAbsMin = Math.round((depMs - midnightMs) / 60000);
   const arrAbsMin = Math.round((arrMs - midnightMs) / 60000);
+  if (depAbsMin < 0 || depAbsMin >= 1440) return null;
   const durationMin = Math.max(1, arrAbsMin - depAbsMin);
 
-  const seatsLeft = Number(item.availableSeats) || 0;
-  const category: AvlStatusCategory = seatsLeft === 0 ? "NOT_AVAILABLE" : seatsLeft <= 3 ? "RAC" : "AVAILABLE";
+  const seats = item.seatStats?.availableSeats;
+  const seatsLeft =
+    typeof seats === "number" && Number.isInteger(seats) && seats >= 0
+      ? seats
+      : null;
+  const category: AvlStatusCategory =
+    seatsLeft === null
+      ? "UNKNOWN"
+      : seatsLeft === 0
+        ? "NOT_AVAILABLE"
+        : "AVAILABLE";
   const availability: AvlAvailability = {
     key: `ixigo-bus-${item.serviceKey}`,
     category,
     count: seatsLeft,
     rawStatus:
-      category === "AVAILABLE" ? `AVAILABLE ${seatsLeft}` : category === "RAC" ? `${seatsLeft} left` : "SOLD OUT",
+      category === "AVAILABLE"
+        ? `AVAILABLE ${seatsLeft}`
+        : category === "UNKNOWN"
+          ? "Seats not reported"
+          : "SOLD OUT",
     rawNums: "",
+    observedAt,
   };
 
-  const fareNum = Number(item.sortFare ?? item.fare);
+  const fareNum = Number(item.fares?.fare);
   const fare = Number.isFinite(fareNum) && fareNum > 0 ? fareNum : null;
 
   const operator = item.travelerAgentName || item.serviceName || "Bus operator";
   const busType = item.busTypeName ? ` · ${item.busTypeName}` : "";
-return {
-  mode: "bus",
-  source: "live",
-  trainNo: String(
-    item.serviceKey ??
-    item.masterId ??
-    `${from}-${to}-${depAbsMin}`
-  ),
-  trainName: `${operator}${busType}`,
-  from,
-  to,
-  departure: minutesToHHMM(depAbsMin),
-  arrival: minutesToHHMM(arrAbsMin),
-  travelTime: minutesToHHMM(durationMin),
-  runningDays: "1111111",
-  depAbsMin,
-  arrAbsMin,
+  return {
+    mode: "bus",
+    source: "live",
+    trainNo: String(
+      item.serviceKey ?? item.serviceId ?? `${from}-${to}-${depAbsMin}`,
+    ),
+    trainName: `${operator}${busType}`,
+    from,
+    to,
+    departure: minutesToHHMM(depAbsMin).replace(".", ":"),
+    arrival: minutesToHHMM(arrAbsMin).replace(".", ":"),
+    travelTime: `${String(Math.floor(durationMin / 60)).padStart(2, "0")}:${String(durationMin % 60).padStart(2, "0")}`,
+    runningDays: "1111111",
+    depAbsMin,
+    arrAbsMin,
 
-  bookingUrl: buildIxigoBusBookingUrl(from, to, searchDate),
+    bookingUrl: buildIxigoBusBookingUrl(from, to, searchDate),
 
-  precomputed: { availability, fare },
-};
+    precomputed: { availability, fare },
+  };
 }
 
-function formatIxigoDate(date:string) {
-  // YYYY-MM-DD -> DD-MM-YYYY
-  const [year, month, day] = date.split("-");
-  return `${day}-${month}-${year}`;
-}
-
-function buildIxigoBusBookingUrl(from:string, to:string, date:string) {
-  const fromId = ixigoCityIds.get(from.toLowerCase()) || ixigoCityIds.get(from.toLowerCase().trim());
-  const toId = ixigoCityIds.get(to.toLowerCase()) || ixigoCityIds.get(to.toLowerCase().trim());
+function buildIxigoBusBookingUrl(from: string, to: string, date: string) {
+  const fromId =
+    ixigoCityIds.get(from.toLowerCase()) ||
+    ixigoCityIds.get(from.toLowerCase().trim());
+  const toId =
+    ixigoCityIds.get(to.toLowerCase()) ||
+    ixigoCityIds.get(to.toLowerCase().trim());
 
   if (!fromId || !toId) {
     return null; // or construct a generic search URL if preferred
   }
 
-  const ixigoDate = formatIxigoDate(date);
-
-  return `https://www.ixigo.com/buses/bus_search/${encodeURIComponent(from)}/${fromId}/${encodeURIComponent(to)}/${toId}/${ixigoDate}/O`;
+  return `https://www.ixigo.com/buses/bus_search/${encodeURIComponent(from)}/${fromId}/${encodeURIComponent(to)}/${toId}/${date}/O`;
 }

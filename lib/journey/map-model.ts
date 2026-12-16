@@ -35,11 +35,19 @@ export function buildJourneyMap(
     const resolved = journey.doorPlan?.stops.find(
       (s) => s.key === `${index}-${side}`,
     );
-    const point = resolved?.point || getStationCoord(code);
+    const supplied = side === "from" ? leg.boardingPoint : leg.alightingPoint;
+    const point =
+      resolved?.point ||
+      supplied ||
+      (leg.mode === "train" ? getStationCoord(code) : undefined);
     if (!point) return undefined;
     const marker: MapPoint = {
       id: `${index}-${side}`,
-      label: resolved?.label || getStationCoord(code)?.name || code,
+      label:
+        resolved?.label ||
+        supplied?.label ||
+        (leg.mode === "train" ? getStationCoord(code)?.name : undefined) ||
+        code,
       code,
       lat: point.lat,
       lon: point.lon,

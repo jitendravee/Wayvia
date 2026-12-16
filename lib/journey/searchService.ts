@@ -19,6 +19,7 @@ import { getStationCoord, METRO_CLUSTERS } from "../geo";
 import { distance } from "../door-to-door/gtfs";
 import { railEndpointMatchesPlace } from "./rail-endpoints";
 import { runsOnBoardingDate } from "./service-date";
+import { busSearchEnabled } from "../providers/ixigo/config";
 
 export interface MultimodalDiscoveryResult extends GraphDiscoveryResult {
   modesAvailable: Mode[];
@@ -48,9 +49,7 @@ export async function searchJourneyPlaceFirst(
   opts: DiscoverOptions & { modes?: Mode[]; door?: DoorPreferences },
 ): Promise<MultimodalDiscoveryResult> {
   const requestedModes = (opts.modes ?? ALL_MODES).filter(
-    (m) =>
-      m !== "flight" &&
-      (m !== "bus" || process.env.IXIGO_CONTRACT_VERIFIED === "1"),
+    (m) => m !== "flight" && (m !== "bus" || busSearchEnabled()),
   );
   const hasTrain = requestedModes.includes("train");
 
@@ -105,6 +104,7 @@ export async function searchJourneyPlaceFirst(
       modes: requestedModes, // Include all modes to allow cross-mode chains
       maxConnections: opts.maxConnections ?? 2,
       transferBufferMin: opts.transferBufferMin ?? DEFAULT_TRANSFER_BUFFER_MIN,
+      maxTransferMin: opts.maxTransferMin ?? 720,
     };
 
     console.log(`[IXIGO REQUEST #1]`);

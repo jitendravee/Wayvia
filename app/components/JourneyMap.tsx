@@ -44,7 +44,10 @@ export default function JourneyMap({
         ) : (
           <div className="wv-map-loading">
             <MapPin size={24} />
-            <span>Station coordinates are not available for this route.</span>
+            <span>
+              Exact boarding and arrival points are not available for this
+              route.
+            </span>
           </div>
         )}
       </div>

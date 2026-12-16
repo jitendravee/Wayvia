@@ -34,6 +34,8 @@ Upstash documents [BullMQ compatibility](https://upstash.com/docs/redis/integrat
 
 ## Files and routing remain separate
 
-Neon stores the application records, normalized transit rows and RAG evidence/embeddings. Redis stores queue state and temporary search caches. The current local routing path still reads `data/local-transit` files and the regional MOTIS registry on disk, and needs running MOTIS servers. Configure persistent storage and rebuild or transfer these assets on the worker/router host. Hosted PostgreSQL and Redis do not replace that host.
+Neon stores application records, normalized transit rows and RAG evidence/embeddings. `data:sync` also publishes each feed's calendars, exceptions and metadata. When `data/local-transit` files are absent, the local schedule router reconstructs the published feeds from Neon; it does not invent daily operating schedules. Redis stores queue state and temporary search caches. MOTIS street geometry still requires a separately deployed regional router. Without it, regional bus/metro schedules use explicitly estimated walking access.
+
+For the current Neon-only Vercel preview, omit `REDIS_URL`, local loopback router URLs and Ollama model settings. The API uses its existing request-triggered search runner, buses are enabled by default, and regional schedules load from Neon. Long-running ingestion, active-trip polling and MOTIS still need their own runtime. Adding `REDIS_URL` requires a reachable Redis instance and a connected worker.
 
 Ollama currently uses a loopback endpoint. Run it on the calling host for model-backed retrieval, or use the existing lexical evidence fallback. Reuse the embedding model that produced the stored vectors, or regenerate the embeddings before switching models.

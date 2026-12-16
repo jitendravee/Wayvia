@@ -63,9 +63,14 @@ export async function syncData() {
           [JSON.stringify(batch)],
         );
       }
+      const feedMetadata = Object.fromEntries(
+        Object.entries(feed).filter(
+          ([key]) => key !== "stops" && key !== "patterns",
+        ),
+      );
       await client.query(
-        "INSERT INTO source_versions(source_id,sha256,metadata) VALUES($1,$2,$3) ON CONFLICT(source_id,sha256) DO UPDATE SET metadata=EXCLUDED.metadata",
-        [meta.id, meta.sha256, JSON.stringify(meta)],
+        "INSERT INTO source_versions(source_id,sha256,metadata) VALUES($1,$2,$3) ON CONFLICT(source_id,sha256) DO UPDATE SET metadata=EXCLUDED.metadata,imported_at=now()",
+        [meta.id, meta.sha256, JSON.stringify({ ...meta, feedMetadata })],
       );
       await client.query("COMMIT");
       console.log(`${meta.id}: ${stops.length} stops synchronized`);
