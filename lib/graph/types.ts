@@ -26,6 +26,8 @@ export interface Leg {
   source?: "live" | "mock";
   boardingPoint?: import("../door-to-door/types").DoorPoint;
   alightingPoint?: import("../door-to-door/types").DoorPoint;
+  /** Service-specific provider stop names; these do not establish exact coordinates or stop times. */
+  busStopOptions?: { boarding: string[]; alighting: string[] };
   /**
    * Only set on legs built by a non-train ModeProvider (see lib/providers).
    * Since those providers generate their own price/seat data instead of

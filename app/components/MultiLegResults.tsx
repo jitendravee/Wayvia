@@ -138,9 +138,7 @@ export default function MultiLegResults({
             ? ["bus"]
             : initialFilters.transport === "flight"
               ? ["flight"]
-              : data.modesAvailable && data.modesAvailable.length > 0
-                ? data.modesAvailable
-                : ["train"],
+              : ["train", "bus"],
       page: 1,
       filters: initialFilters,
     })),
@@ -529,6 +527,32 @@ function LegPanel({
             Map
           </button>
         </div>
+      </div>
+      <div
+        className="wv-transport-pills"
+        role="group"
+        aria-label="Journey transport"
+      >
+        {(
+          [
+            { value: "any", label: "All transport" },
+            { value: "train", label: "Train" },
+            { value: "bus", label: "Bus" },
+            { value: "mixed", label: "Train + bus" },
+          ] as const
+        ).map((option) => (
+          <button
+            key={option.value}
+            type="button"
+            disabled={loading}
+            aria-pressed={filters.transport === option.value}
+            onClick={() =>
+              onFiltersChange({ ...filters, transport: option.value })
+            }
+          >
+            {option.label}
+          </button>
+        ))}
       </div>
       {advancedOpen && (
         <div className="wv-advanced-filters">

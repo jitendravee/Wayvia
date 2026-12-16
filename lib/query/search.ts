@@ -99,7 +99,7 @@ export function toSearchParams(
         ? ["bus"]
         : filters.transport === "flight"
           ? ["flight"]
-          : base.modes;
+          : (["train", "bus"] as Mode[]);
 
   return {
     ...base,

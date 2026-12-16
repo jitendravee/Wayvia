@@ -442,6 +442,31 @@ export default function JourneyDoorDetails({
                     </a>
                   ))}
                 </div>
+                {leg.mode === "bus" &&
+                  leg.busStopOptions &&
+                  (leg.busStopOptions.boarding.length > 0 ||
+                    leg.busStopOptions.alighting.length > 0) && (
+                    <details className="wv-bus-stop-options">
+                      <summary>Bus boarding & drop-off options</summary>
+                      {!!leg.busStopOptions.boarding.length && (
+                        <p>
+                          <strong>Boarding:</strong>{" "}
+                          {leg.busStopOptions.boarding.join(" · ")}
+                        </p>
+                      )}
+                      {!!leg.busStopOptions.alighting.length && (
+                        <p>
+                          <strong>Drop-off:</strong>{" "}
+                          {leg.busStopOptions.alighting.join(" · ")}
+                        </p>
+                      )}
+                      <p>
+                        Options reported for this service. Confirm your chosen
+                        stop and its departure time with the provider before
+                        relying on a transfer.
+                      </p>
+                    </details>
+                  )}
                 {from && <StopNotes stop={from} />}{" "}
                 {to && <StopNotes stop={to} />}
               </li>

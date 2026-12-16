@@ -1,85 +1,118 @@
 import type { IxigoAutocompleteResult, IxigoGetBusListResponse } from "./types";
 
-/**
- * Shared fetch config for every ixigo call — these headers (in particular
- * x-app-name, Referer, Origin) are required; requests without them get
- * rejected or throttled differently by ixigo's edge. Centralized here so
- * the bus provider, /api/buses, and /api/bus-cities all send the exact
- * same identity instead of three slightly-different copies drifting apart.
- */
-const IXIGO_HEADERS = {
-  Accept: "application/json, text/plain, */*",
+// Public, anonymous website contract; no cookies, account tokens or challenge bypass.
+const headers = {
+  Accept: "application/json",
   "Content-Type": "application/json",
-  "x-app-name": "ixibusweb",
-  "User-Agent":
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-  Referer: "https://www.ixigo.com/buses",
-  Origin: "https://www.ixigo.com",
+  "X-APP-NAME": "ixibusweb",
+  "User-Agent": "Wayvaya/0.2",
 };
+const CITY_URL = "https://www.ixigo.com/wap/abus-autocompleter/api/v1/results";
+const SERVICE_URL = "https://www.ixigo.com/buslist/v3/services";
+let cooldownUntil = 0;
+let active = 0;
+const waiting: (() => void)[] = [];
+const cityCache = new Map<
+  string,
+  { until: number; value: IxigoAutocompleteResult[] }
+>();
+const cityPending = new Map<string, Promise<IxigoAutocompleteResult[]>>();
+const busPending = new Map<string, Promise<IxigoGetBusListResponse>>();
 
-const AUTOCOMPLETE_URL = "https://www.ixigo.com/abus-autocompleter/api/v1/results";
-const BUS_LIST_URL = "https://www.ixigo.com/wap/GetBusList";
-
-/**
- * Circuit breaker for GetBusList. A single ixigo bus search can fan out to
- * dozens of GetBusList calls (one per hub/candidate pair the generic graph
- * search is trying), and ixigo will start returning 429s partway through a
- * burst like that. Without this, every one of those calls still goes out
- * over the network and waits for its own 429 response, which stacks up
- * real wall-clock latency for no benefit — we already know the answer.
- * Once we see a 429, short-circuit for a cooldown window and fail instantly
- * (still throwing, so ixigoBusProvider's existing fail-soft catch behaves
- * exactly as before — this only changes *how fast* it fails).
- */
-const RATE_LIMIT_COOLDOWN_MS = 30_000;
-let rateLimitedUntil = 0;
-
-/** City/place search — same endpoint the ixigo.com search box itself calls. Never throws; a bad/empty query or a network hiccup just returns []. */
-export async function ixigoAutocomplete(query: string): Promise<IxigoAutocompleteResult[]> {
-  const q = query.trim();
-  if (!q) return [];
+async function limited<T>(task: () => Promise<T>): Promise<T> {
+  const queuedAt = Date.now();
+  if (active >= 2) await new Promise<void>((resolve) => waiting.push(resolve));
+  else active++;
   try {
-    const res = await fetch(`${AUTOCOMPLETE_URL}?s=${encodeURIComponent(q)}`, {
-      signal: AbortSignal.timeout(5000),
-      headers: IXIGO_HEADERS,
-      // This is reference data (city ids barely ever change) — worth a short
-      // cache at the fetch layer on top of the in-memory cache in
-      // cityResolve.ts, so a cold process's first few searches aren't all
-      // paying the full round trip individually.
-      next: { revalidate: 3600 },
-    });
-    if (!res.ok) return [];
-    const data = await res.json();
-    return Array.isArray(data) ? (data as IxigoAutocompleteResult[]) : [];
-  } catch (err) {
-    console.error("ixigoAutocomplete failed:", err);
-    return [];
+    if (Date.now() - queuedAt > 12_000)
+      throw new Error("Ixigo bus request queue timed out");
+    if (Date.now() < cooldownUntil)
+      throw new Error(
+        "Ixigo rate limit/access cooldown; bus availability is unknown.",
+      );
+    return await task();
+  } finally {
+    const next = waiting.shift();
+    if (next) next();
+    else active--;
   }
 }
 
-/**
- * Bus service search. UNLIKE ixigoAutocomplete, this one DOES throw on
- * failure — a failed bus search needs to be distinguishable from "zero
- * buses on this route" by the caller (lib/providers/ixigoBus.ts), which
- * decides for itself whether to fail soft.
- */
-export async function ixigoGetBusList(body: Record<string, unknown>): Promise<IxigoGetBusListResponse> {
-  if (Date.now() < rateLimitedUntil) {
-    throw new Error("ixigo GetBusList skipped: rate limited (cooling down after a recent 429)");
-  }
-
-  const res = await fetch(BUS_LIST_URL, {
-    signal: AbortSignal.timeout(8000),
-    method: "POST",
-    headers: IXIGO_HEADERS,
-    body: JSON.stringify(body),
-    cache: "no-store", // seat/fare data — never cache
-  });
-  if (!res.ok) {
-    if (res.status === 429) {
-      rateLimitedUntil = Date.now() + RATE_LIMIT_COOLDOWN_MS;
+async function checked(response: Response) {
+  if (!response.ok) {
+    if (response.status === 429 || response.status === 403) {
+      const retry = response.headers.get("retry-after");
+      const retryMs = retry
+        ? /^\d+$/.test(retry)
+          ? Number(retry) * 1000
+          : Date.parse(retry) - Date.now()
+        : 0;
+      cooldownUntil =
+        Date.now() +
+        Math.max(
+          response.status === 403 ? 300_000 : 30_000,
+          Number.isFinite(retryMs) ? retryMs : 0,
+        );
     }
-    throw new Error(`ixigo GetBusList failed with status ${res.status}`);
+    throw new Error(`Ixigo bus HTTP ${response.status}`);
   }
-  return (await res.json()) as IxigoGetBusListResponse;
+  if (!response.headers.get("content-type")?.includes("json"))
+    throw new Error("Ixigo returned a non-JSON bus response");
+  return response.json();
+}
+
+export async function ixigoAutocomplete(
+  query: string,
+): Promise<IxigoAutocompleteResult[]> {
+  const q = query.trim(),
+    key = q.toLowerCase();
+  if (!q) return [];
+  const cached = cityCache.get(key);
+  if (cached && cached.until > Date.now()) return cached.value;
+  if (cityPending.has(key)) return cityPending.get(key)!;
+  const task = limited(async () => {
+    const res = await fetch(`${CITY_URL}?s=${encodeURIComponent(q)}`, {
+      headers,
+      signal: AbortSignal.timeout(5000),
+      cache: "no-store",
+    });
+    const data = await checked(res);
+    if (!Array.isArray(data))
+      throw new Error("Invalid bus city directory response");
+    const value = data.filter(
+      (p) => Number.isInteger(p.id) && typeof p.label === "string",
+    );
+    if (cityCache.size >= 300) cityCache.delete(cityCache.keys().next().value!);
+    cityCache.set(key, { until: Date.now() + 3_600_000, value });
+    return value;
+  })
+    .catch(() => [] as IxigoAutocompleteResult[])
+    .finally(() => cityPending.delete(key));
+  cityPending.set(key, task);
+  return task;
+}
+
+/** Only simultaneous identical calls coalesce; seat/fare snapshots are never persisted here. */
+export async function ixigoGetBusList(
+  body: Record<string, unknown>,
+): Promise<IxigoGetBusListResponse> {
+  const key = JSON.stringify(body);
+  if (busPending.has(key)) return busPending.get(key)!;
+  const task = limited(async () => {
+    const response = await fetch(SERVICE_URL, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(body),
+      cache: "no-store",
+      signal: AbortSignal.timeout(8000),
+    });
+    const data = await checked(response);
+    if (data.status !== "success" || !Array.isArray(data.services))
+      throw new Error(
+        "Ixigo bus service response did not match the v3 contract",
+      );
+    return data as IxigoGetBusListResponse;
+  }).finally(() => busPending.delete(key));
+  busPending.set(key, task);
+  return task;
 }

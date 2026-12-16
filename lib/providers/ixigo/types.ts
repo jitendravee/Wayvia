@@ -1,12 +1,10 @@
 /**
- * Shapes for the two ixigo endpoints we call:
- *   - GET  https://www.ixigo.com/abus-autocompleter/api/v1/results?s=<query>
- *   - POST https://www.ixigo.com/wap/GetBusList
+ * Public web contracts captured on 2026-12-16:
+ *   - GET  https://www.ixigo.com/wap/abus-autocompleter/api/v1/results?s=<query>
+ *   - POST https://www.ixigo.com/buslist/v3/services
  *
- * Both reverse-engineered from real captured samples (not guessed) —
- * except the GetBusList *request* body, which is inferred (see
- * client.ts's buildBusListRequest for exactly what's uncertain there and
- * why). Only the fields this codebase actually reads are typed; ixigo's
+ * Request and response fields were checked against the current public
+ * client and a dated response. Only fields this codebase reads are typed; ixigo's
  * real responses carry a lot more we don't need (deals, banners, filter
  * lists, etc.) and those are left untyped rather than modeled.
  */
@@ -50,10 +48,34 @@ export interface IxigoServiceDetail {
 
 export interface IxigoGetBusListResponse {
   status: string;
-  statusCode: string;
+  statusCode?: string;
+  sourceId: number;
+  destinationId: number;
+  journeyDate: string;
+  services: IxigoV3Service[];
+  boardingPointList?: { filterID: number; filterName: string }[];
+  droppingPointList?: { filterID: number; filterName: string }[];
   serviceDetailsList?: IxigoServiceDetail[];
   source?: string;
   destination?: string;
   minFare?: string;
   maxFare?: string;
+}
+
+export interface IxigoV3Service {
+  filters?: { boardingPoints?: number[]; droppingPoints?: number[] };
+  serviceKey: string;
+  serviceId?: number;
+  travelerAgentName?: string;
+  serviceName?: string;
+  busTypeName?: string;
+  timings: {
+    startTimeDateFormat: string;
+    startTimestamp?: number;
+    arriveTimestamp?: number;
+    travelTime: string;
+    arriveTimeTwfFormat: string;
+  };
+  fares?: { fare?: number; fareList?: number[] };
+  seatStats?: { availableSeats?: number };
 }

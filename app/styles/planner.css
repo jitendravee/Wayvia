@@ -145,6 +145,55 @@
   box-shadow: 0 5px 18px -12px #28355430;
   border-color: #e3e6ef;
 }
+.wv-transport-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: -3px 0 18px;
+}
+.wv-transport-pills button {
+  padding: 8px 14px;
+  border: 1px solid #e5dfef;
+  border-radius: 999px;
+  color: #7c7092;
+  background: #fff;
+  font-size: 12px;
+  font-weight: 600;
+}
+.wv-transport-pills button[aria-pressed="true"] {
+  color: #6744a3;
+  border-color: #cbb9e8;
+  background: #f1eafa;
+}
+.wv-transport-pills button:disabled {
+  opacity: 0.6;
+}
+.wv-service b {
+  max-width: 170px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wv-local-service {
+  color: #438374;
+}
+.wv-bus-stop-options {
+  margin: 12px 0 0;
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: #f8f6fc;
+  font-size: 11px;
+  color: #786b89;
+  line-height: 1.8;
+}
+.wv-bus-stop-options summary {
+  cursor: pointer;
+  font-weight: 650;
+  color: #655079;
+}
+.wv-bus-stop-options p {
+  margin-top: 8px;
+}
 .wv-unified-search {
   position: relative;
   z-index: 30;

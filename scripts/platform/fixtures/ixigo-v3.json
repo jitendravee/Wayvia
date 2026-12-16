@@ -1,0 +1,51 @@
+{
+  "status": "success",
+  "message": "success",
+  "sourceId": 4,
+  "destinationId": 242,
+  "journeyDate": "2026-12-22",
+  "services": [
+    {
+      "serviceKey": "5896129498",
+      "travelerAgentName": "Falcon Bus",
+      "busTypeName": "VOLVO 9600 SLX AC Multiaxle Sleeper (2 + 1)",
+      "timings": {
+        "startTime": "11:45 PM",
+        "startTimeDateFormat": "2026-12-22T23:45:00+05:30",
+        "arriveTime": "10:05 AM",
+        "travelTime": "10:20:00",
+        "startTimeTwfFormat": "23:45",
+        "arriveTimeTwfFormat": "10:05",
+        "startTimestamp": 1797963300,
+        "arriveTimestamp": 1798020300
+      },
+      "fares": {
+        "fare": 2200
+      },
+      "seatStats": {
+        "availableSeats": 17
+      }
+    },
+    {
+      "serviceKey": "1884",
+      "travelerAgentName": "IntrCity SmartBus",
+      "busTypeName": "AC Sleeper (2 + 1)",
+      "timings": {
+        "startTime": "11:10 PM",
+        "startTimeDateFormat": "2026-12-22T23:10:00+05:30",
+        "arriveTime": "11:10 AM",
+        "travelTime": "12:00:00",
+        "startTimeTwfFormat": "23:10",
+        "arriveTimeTwfFormat": "11:10",
+        "startTimestamp": 1797961200,
+        "arriveTimestamp": 1798024200
+      },
+      "fares": {
+        "fare": 2249
+      },
+      "seatStats": {
+        "availableSeats": 32
+      }
+    }
+  ]
+}

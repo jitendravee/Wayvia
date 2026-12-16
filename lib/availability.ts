@@ -259,7 +259,9 @@ export async function annotateWithAvailability(
             leg.precomputed?.fare !== undefined
               ? "provider"
               : "unknown",
-          observedAt: new Date().toISOString(),
+          observedAt:
+            leg.precomputed?.availability?.observedAt ??
+            new Date().toISOString(),
           fromGeo,
           toGeo,
         };

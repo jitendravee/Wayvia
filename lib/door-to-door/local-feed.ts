@@ -2,11 +2,15 @@ import { readFile, stat, readdir } from "node:fs/promises";
 import { gunzipSync } from "node:zlib";
 import path from "node:path";
 import type { BusFeed } from "./gtfs";
+import { readDatabaseFeeds } from "../transit/database-feeds";
+import manifest from "../../data/transit/sources.json";
 
 let cache: { mtime: number; feed: BusFeed } | undefined;
 const regionalCache = new Map<string, { mtime: number; feed: BusFeed }>();
-export async function readLocalFeeds(): Promise<BusFeed[]> {
-  const root = path.join(process.cwd(), "data/local-transit");
+export async function readLocalFeeds(
+  options: { root?: string; databaseFeeds?: typeof readDatabaseFeeds } = {},
+): Promise<BusFeed[]> {
+  const root = options.root ?? path.join(process.cwd(), "data/local-transit");
   const names = await readdir(path.join(root, "metadata")).catch(
     () => [] as string[],
   );
@@ -35,7 +39,15 @@ export async function readLocalFeeds(): Promise<BusFeed[]> {
       }),
   );
   const ready = feeds.filter((f): f is BusFeed => f !== null);
-  if (ready.length) return ready;
+  const expected = manifest.sources.filter((s) => s.enabled);
+  if (expected.every((s) => ready.some((f) => f.id === s.id))) return ready;
+  const remote = await (options.databaseFeeds ?? readDatabaseFeeds)().catch(
+    () => [],
+  );
+  const merged = new Map(remote.map((f) => [f.id, f]));
+  for (const feed of ready) merged.set(feed.id, feed);
+  if (merged.size) return [...merged.values()];
+  if (options.root) return [];
   const legacy = await readLocalFeed();
   return legacy ? [legacy] : [];
 }

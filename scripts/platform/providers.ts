@@ -1,6 +1,13 @@
 import nextEnv from "@next/env";
 import { mkdir, writeFile } from "node:fs/promises";
 import { betweenStations, getRoute } from "../../lib/erail/client";
+import { ixigoBusProvider } from "../../lib/providers/ixigoBus";
+import {
+  busSearchEnabled,
+  IXIGO_BUS_CONTRACT,
+} from "../../lib/providers/ixigo/config";
+import { todayIso } from "../../lib/date";
+import { dateAtOffset } from "../../lib/journey/service-date";
 nextEnv.loadEnvConfig(process.cwd());
 const checkedAt = new Date().toISOString(),
   reports = [];
@@ -29,15 +36,28 @@ try {
     error: e instanceof Error ? e.message : "Contract check failed",
   });
 }
-reports.push({
-  id: "ixigo",
-  status:
-    process.env.IXIGO_CONTRACT_VERIFIED === "1"
-      ? "configured-needs-route-check"
-      : "unverified",
-  checkedAt,
-  note: "No automatic bypass of website rate limits. Validate a permitted request contract before enabling.",
-});
+try {
+  const date = dateAtOffset(todayIso(), 1);
+  const legs = busSearchEnabled()
+    ? await ixigoBusProvider.search("Mumbai", "Ahmedabad", date)
+    : [];
+  reports.push({
+    id: "ixigo",
+    status: busSearchEnabled() ? "parser-check-passed" : "disabled",
+    checkedAt,
+    services: legs.length,
+    date,
+    contract: IXIGO_BUS_CONTRACT,
+    note: "Dated public website response; not an official API or issued tickets.",
+  });
+} catch (e) {
+  reports.push({
+    id: "ixigo",
+    status: "unavailable",
+    checkedAt,
+    error: e instanceof Error ? e.message : "Bus check failed",
+  });
+}
 reports.push({ id: "flights", status: "unsupported", checkedAt });
 await mkdir("data/local-transit/runs", { recursive: true });
 await writeFile(

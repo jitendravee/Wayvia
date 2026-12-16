@@ -1,6 +1,7 @@
 import type { Leg, Mode } from "../graph/types";
 import type { Place } from "../places/model";
 import { getProvider } from "./registry";
+import { busSearchEnabled } from "../providers/ixigo/config";
 
 import {
   recordProviderObservation,
@@ -19,10 +20,7 @@ export async function providerSearch(
   let legs: Leg[] = [];
   let status: ProviderOutcome["status"] = "empty";
   let message: string | undefined;
-  if (
-    mode === "flight" ||
-    (mode === "bus" && process.env.IXIGO_CONTRACT_VERIFIED !== "1")
-  ) {
+  if (mode === "flight" || (mode === "bus" && !busSearchEnabled())) {
     status = "unsupported";
     message = "Provider contract is not enabled.";
   } else

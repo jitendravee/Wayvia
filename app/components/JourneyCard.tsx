@@ -86,6 +86,24 @@ export default function JourneyCard({
         : journey.connectionSupport === "estimated"
           ? "Local times estimated"
           : "Local connections need checking";
+  const access = (kind: "first-mile" | "last-mile") => {
+    const connection = journey.doorPlan?.connections.find(
+      (c) => c.kind === kind && c.status === "planned",
+    );
+    const step = connection?.routes[0]?.steps.find((s) => s.mode !== "WALK");
+    if (!step) return <Footprints size={13} />;
+    const Icon = step.mode === "BUS" ? BusFront : TrainFront;
+    return (
+      <span
+        className="wv-service wv-local-service"
+        title={step.from + " → " + step.to}
+      >
+        <Icon size={14} />
+        <b>{step.line || step.mode.toLowerCase()}</b>
+        <ChevronRight size={12} />
+      </span>
+    );
+  };
   return (
     <article
       id={`journey-card-${rank}`}
@@ -152,21 +170,25 @@ export default function JourneyCard({
           </div>
         </div>
         <div className="wv-service-strip">
-          {doorPreferences?.origin && <Footprints size={13} />}{" "}
+          {doorPreferences?.origin && access("first-mile")}{" "}
           {journey.legs.map((leg, i) => {
             const Icon = icons[leg.mode];
             return (
               <span className="wv-service" key={i}>
                 {i > 0 && <ChevronRight size={12} />}
                 <Icon size={14} />
-                <b>{leg.trainNo}</b>
+                <b title={leg.trainName}>
+                  {leg.mode === "train"
+                    ? leg.trainNo
+                    : leg.trainName.split(" · ")[0]}
+                </b>
               </span>
             );
           })}
           {doorPreferences?.destination && (
             <>
               <ChevronRight size={12} />
-              <Footprints size={13} />
+              {access("last-mile")}
             </>
           )}
         </div>

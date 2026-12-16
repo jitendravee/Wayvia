@@ -21,6 +21,7 @@ import type { DoorPreferences } from "@/lib/door-to-door/types";
 import { rankDoorJourneys } from "./journey/door-ranking";
 import { isFutureDeparture } from "./journey/service-date";
 import { providerFailures } from "./transport/observations";
+import { busSearchEnabled } from "./providers/ixigo/config";
 
 /**
  * Local memory cache for candidate generation results.
@@ -89,6 +90,14 @@ export async function runJourneySearch(
     detail: "Discovering direct services and connecting routes…",
   });
   const { from, to, date, maxHubs, maxConnections, modes } = params;
+  // Bus candidate legs contain dated live seat/fare observations. Do not
+  // replay a 20-minute candidate snapshot as freshly checked bus seats.
+  if ((modes ?? ["train", "bus"]).includes("bus") && busSearchEnabled()) {
+    return buildSearchResponseFromCandidateResult(
+      await runJourneySearchUncached(params),
+      params,
+    );
+  }
 
   // --- 1. Resolve place queries to get stable place IDs for caching ---
   // We need to resolve the place queries to get stable IDs.

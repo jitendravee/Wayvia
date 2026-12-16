@@ -2,12 +2,9 @@ import type { Leg } from "../graph/types";
 import type { Place } from "../places/model";
 import { rankedPlaceNeighbors } from "../places/graph";
 import { providerSearch } from "../transport/outcomes";
-import { allCachedPlaces, getOrCreatePlace } from "../places/repository";
-import { searchStations } from "../stations";
-import { cityNameFromStationName } from "../providers/ixigo/cityResolve";
+import { recordProviderObservation } from "../transport/observations";
+import { dateAtOffset } from "./service-date";
 import type { SearchFilters } from "./filters";
-import type { SearchState } from "./searchState";
-import { initialState } from "./searchState";
 import {
   canConnect,
   withinBudget,
@@ -15,406 +12,218 @@ import {
   withinDepartureWindow,
   withinArrivalWindow,
 } from "./connectionValidator";
-import { scoreAndFilterConnections } from "./transportRanking";
-
-// Debug flag for graph search - set to true to enable detailed logging
-const DEBUG_GRAPH_SEARCH = false;
-
-// Station code -> resolved Place (or null for "confirmed unresolvable"), cached for
-// the life of the process. Without this, every leg of every edge query (often dozens
-// of train services to the same station) re-runs a station-directory search AND a
-// fresh getOrCreatePlace resolution for a code we've very likely already resolved —
-// that redundant work is what made searches slow once station resolution started
-// actually succeeding instead of silently failing.
-const stationCodePlaceCache = new Map<string, Promise<Place | null>>();
-
-// Helper function to resolve a station code to a Place object
-function resolvePlaceFromStationCode(
-  stationCode: string,
-): Promise<Place | null> {
-  let pending = stationCodePlaceCache.get(stationCode);
-  if (pending) return pending;
-
-  pending = (async () => {
-    try {
-      const stations = await searchStations(stationCode, 1); // Get best match
-      if (stations.length === 0) return null; // genuinely no such station — safe to cache forever
-      const bestStation = stations[0];
-      const cityName = cityNameFromStationName(bestStation.name);
-      return await getOrCreatePlace(cityName);
-    } catch (err) {
-      // A thrown error here (network blip, provider timeout) says nothing about
-      // whether stationCode is resolvable — it's not "confirmed unresolvable".
-      // Evict it so a later call gets a fresh attempt instead of being
-      // permanently blacklisted for the life of the process.
-      stationCodePlaceCache.delete(stationCode);
-      if (DEBUG_GRAPH_SEARCH) {
-        const message = err instanceof Error ? err.message : String(err);
-        console.log(
-          `[GRAPH SEARCH] Failed to resolve place from station code ${stationCode}:`,
-          message,
-        );
-      }
-      return null;
-    }
-  })();
-  stationCodePlaceCache.set(stationCode, pending);
-  return pending;
-}
-
-/**
- * `GraphSearch.ts` from the architecture doc — the actual bounded,
- * multi-criteria graph traversal over Places. Algorithm choice: bounded
- * best-first expansion with a shrinking candidate pool per hop (5
- * candidates → 3 → destination-only), rather than unbounded BFS/Dijkstra
- * over every possible Place. Justification: with real network calls to
- * live providers on every edge (erail, ixigo), an unbounded or
- * wide-fan-out search would violate the doc's own performance
- * requirement ("do NOT query 500 places") — a shrinking, geography-scored
- * candidate pool (see lib/places/graph.ts's rankedPlaceNeighbors, the
- * CandidatePlaceGenerator) keeps total provider calls in the dozens even
- * at maxConnections=2, while still being a real graph search (not a
- * hardcoded 2-city hop) since the candidate pool is entirely data-driven.
- *
- * `maxConnections` is capped at MAX_CONNECTIONS_CAP regardless of what the
- * filter requests, for the same performance reason — 3 legs already
- * covers "train partway, bus for the gap, train again", the scenario this
- * architecture exists to support; deeper chains would multiply provider
- * calls combinatorially for diminishing real-world value.
- */
-const MAX_CONNECTIONS_CAP = 2;
-const NEIGHBOR_POOL_FIRST_HOP = 5;
-const NEIGHBOR_POOL_LATER_HOP = 3;
-// Number of transport-derived candidates to consider per mode
-const TRANSPORT_DERIVED_CANDIDATES_PER_MODE = 2;
-
-function dedupeById(places: Place[]): Place[] {
-  const seen = new Map<string, Place>();
-  for (const p of places) if (!seen.has(p.id)) seen.set(p.id, p);
-  return Array.from(seen.values());
-}
 
 export interface JourneyPath {
   legs: Leg[];
 }
+interface Dependencies {
+  search: typeof providerSearch;
+  neighbors: typeof rankedPlaceNeighbors;
+}
+const defaults: Dependencies = {
+  search: providerSearch,
+  neighbors: rankedPlaceNeighbors,
+};
+const identity = (legs: Leg[]) =>
+  legs
+    .map((l) => [l.mode, l.trainNo, l.from, l.to, l.depAbsMin].join(":"))
+    .join("|");
+
+/** Keep different times and modes represented; train-only discovery runs separately. */
+function sample(legs: Leg[], limit = 16): Leg[] {
+  const sorted = [...legs].sort(
+    (a, b) => a.depAbsMin - b.depAbsMin || a.arrAbsMin - b.arrAbsMin,
+  );
+  if (sorted.length <= limit) return sorted;
+  return Array.from(
+    { length: limit },
+    (_, i) => sorted[Math.floor((i * (sorted.length - 1)) / (limit - 1))],
+  );
+}
 
 /**
- * Explores every reachable journey from `origin` to `destination` using
- * only the requested modes, bounded by `filters`. Now generates transfer
- * candidates from actual transport discoveries rather than relying solely
- * on predefined hubs and previously resolved places.
+ * Bounded mode-aware search: direct buses, one-hub mode pairs, then
+ * two-hub mode triples. Never spend the mixed-mode budget on train-only
+ * paths or prune a bus prefix because a train reached the city sooner.
+ * Every onward edge is requested on its actual feasible boarding date.
  */
 export async function multimodalGraphSearch(
   origin: Place,
   destination: Place,
   date: string,
   filters: SearchFilters,
+  deps = defaults,
 ): Promise<JourneyPath[]> {
-  const effectiveMaxConnections = Math.min(
-    filters.maxConnections,
-    MAX_CONNECTIONS_CAP,
-  );
-  const maxLegs = effectiveMaxConnections + 1;
-  const results: JourneyPath[] = [];
-
-  // Request deduplication (architecture doc Part 31/41): the same
-  // (fromPlace, toPlace, mode) edge can be asked for by multiple branches
-  // of the search (e.g. two different 3-leg chains both passing through
-  // the same hub) — fetch it over the network at most once per search.
-  const edgeCache = new Map<string, Promise<Leg[]>>();
-  let expandedStates = 0;
-  const labels = new Map<string, { arrival: number; cost: number | null }[]>();
-  function fetchEdges(
+  const modes = [...new Set(filters.modes)].filter((m) => m !== "flight");
+  if (!modes.includes("bus")) return [];
+  const started = Date.now(),
+    edgeCache = new Map<string, Promise<Leg[]>>();
+  let busRequests = 0,
+    limited = false;
+  const groups = new Map<string, Map<string, JourneyPath>>();
+  const maxWait = filters.maxTransferMin ?? 720;
+  const effective = { ...filters, maxTransferMin: maxWait };
+  const cost = (legs: Leg[]) =>
+    legs.every((l) => l.precomputed?.fare != null)
+      ? legs.reduce((total, l) => total + l.precomputed!.fare!, 0)
+      : null;
+  const allowed = (legs: Leg[], final = false) => {
+    if (!legs.length || !withinDepartureWindow(legs[0], effective))
+      return false;
+    if (
+      !withinBudget(cost(legs), effective) ||
+      !withinDuration(legs.at(-1)!.arrAbsMin - legs[0].depAbsMin, effective)
+    )
+      return false;
+    if (!legs.every((l, i) => !i || canConnect(legs[i - 1], l, effective)))
+      return false;
+    return !final || withinArrivalWindow(legs.at(-1)!, effective);
+  };
+  const append = (legs: Leg[]) => {
+    if (!legs.some((l) => l.mode === "bus") || !allowed(legs, true)) return;
+    const key = legs.map((l) => l.mode).join("+");
+    const group = groups.get(key) ?? new Map<string, JourneyPath>();
+    const cap = legs.length === 1 ? 500 : legs.length === 2 ? 100 : 24;
+    if (group.size < cap) group.set(identity(legs), { legs });
+    else limited = true;
+    groups.set(key, group);
+  };
+  async function edge(
     from: Place,
     to: Place,
     mode: Leg["mode"],
-    dayOffset = 0,
+    offset: number,
   ): Promise<Leg[]> {
-    const key = `${from.id}|${to.id}|${mode}|${dayOffset}`;
-    let pending = edgeCache.get(key);
-    if (!pending) {
-      if (edgeCache.size >= 120) return Promise.resolve([]);
-      const serviceDate = new Date(
-        Date.parse(date + "T12:00:00Z") + dayOffset * 86400000,
-      )
-        .toISOString()
-        .slice(0, 10);
-      pending = providerSearch(mode, from, to, serviceDate, {
-        transferBufferMin: filters.transferBufferMin,
+    const key = [from.id, to.id, mode, offset].join("|");
+    const hit = edgeCache.get(key);
+    if (hit) return hit;
+    if (
+      offset < 0 ||
+      offset > 7 ||
+      edgeCache.size >= 56 ||
+      (mode === "bus" && busRequests >= 18) ||
+      Date.now() - started > 22_000
+    ) {
+      limited = true;
+      return [];
+    }
+    if (mode === "bus") busRequests++;
+    const request = deps
+      .search(mode, from, to, dateAtOffset(date, offset), {
+        transferBufferMin: effective.transferBufferMin,
       })
-        .then((legs) =>
-          legs.map((l) => ({
-            ...l,
-            depAbsMin: l.depAbsMin + dayOffset * 1440,
-            arrAbsMin: l.arrAbsMin + dayOffset * 1440,
-          })),
-        )
-        .then((legs) => scoreAndFilterConnections(legs, filters, from, to))
-        .catch((err) => {
-          console.error(
-            `multimodalGraphSearch: ${mode} ${from.id}->${to.id} failed:`,
-            err,
-          );
-          return [];
-        });
-      edgeCache.set(key, pending);
-    }
-    return pending;
+      .then((legs) =>
+        legs.map((l) => ({
+          ...l,
+          depAbsMin: l.depAbsMin + offset * 1440,
+          arrAbsMin: l.arrAbsMin + offset * 1440,
+        })),
+      )
+      .catch(() => [] as Leg[]);
+    edgeCache.set(key, request);
+    return request;
   }
-
-  async function expand(state: SearchState): Promise<void> {
-    if (++expandedStates > 300 || results.length >= 300) return;
-    const dayOffset = state.legs.length
-      ? Math.floor(state.legs.at(-1)!.arrAbsMin / 1440)
-      : 0;
-    if (state.legs.length > 0 && state.currentPlace.id === destination.id) {
-      results.push({ legs: state.legs });
-      return; // reached the destination — don't keep searching past it on this path
-    }
-    if (state.legs.length >= maxLegs) return;
-
-    const isLastAllowedHop = state.legs.length === maxLegs - 1;
-
-    // Generate candidate places from transport discoveries
-    let transportDerivedCandidates: Place[] = [];
-
-    // If not at the destination yet, derive candidates from actual transport results
-    if (!isLastAllowedHop) {
-      // For each mode, discover what transport legs are actually available from current state
-      for (const mode of filters.modes) {
-        try {
-          // Use rankedPlaceNeighbors to get geographically relevant destinations to query
-          // This helps us discover what's actually available in the vicinity of our current position
-          const geographicTargets = rankedPlaceNeighbors(
-            state.currentPlace,
-            destination,
-            NEIGHBOR_POOL_FIRST_HOP * 2,
-          );
-
-          // Also always include the destination for direct connection discovery
-          const targetPlaces = new Set<Place>([
-            destination,
-            ...geographicTargets,
-          ]);
-
-          // Add some previously resolved places for connectivity (limited to avoid too many queries)
-          const cachedPlaces = allCachedPlaces();
-          for (let i = 0; i < Math.min(4, cachedPlaces.length); i++) {
-            const place = cachedPlaces[i];
-            if (
-              place.id !== state.currentPlace.id &&
-              !targetPlaces.has(place)
-            ) {
-              targetPlaces.add(place);
-            }
-          }
-
-          // Query connections to each target and collect the discovered destination places
-          const connectionsPromises = Array.from(targetPlaces).map(
-            async (target) => {
-              try {
-                const legs = await fetchEdges(
-                  state.currentPlace,
-                  target,
-                  mode,
-                  dayOffset,
-                );
-                // Resolve each *unique* destination station code once — many legs
-                // (e.g. dozens of trains) commonly share the same destination code,
-                // so mapping every leg through resolvePlaceFromStationCode individually
-                // was firing off redundant work on top of the cache lookups.
-                const uniqueCodes = Array.from(
-                  new Set(legs.map((leg) => leg.to)),
-                );
-                const codeToPlace = new Map<string, Place | null>();
-                await Promise.all(
-                  uniqueCodes.map(async (code) => {
-                    codeToPlace.set(
-                      code,
-                      await resolvePlaceFromStationCode(code),
-                    );
-                  }),
-                );
-                const resolvedPlaces = legs
-                  .map((leg) => codeToPlace.get(leg.to) ?? null)
-                  .filter((p): p is Place => p !== null);
-                return resolvedPlaces;
-              } catch (err: unknown) {
-                // Silently fail for individual targets to avoid stopping the whole search
-                if (DEBUG_GRAPH_SEARCH) {
-                  console.log(
-                    `[GRAPH SEARCH]   -> Query to ${target.name} failed:`,
-                    err instanceof Error ? err.message : String(err),
-                  );
-                }
-                return [] as Place[];
-              }
-            },
-          );
-
-          const connectionsResults = await Promise.all(connectionsPromises);
-
-          // Flatten and deduplicate the discovered destination places
-          for (const placesArray of connectionsResults) {
-            for (const place of placesArray) {
-              // Avoid adding the current place back as a candidate (would cause loops)
-              // Also avoid places we've already visited in this path
-              if (
-                place &&
-                place.id !== state.currentPlace.id &&
-                !state.visitedPlaceIds.has(place.id)
-              ) {
-                transportDerivedCandidates.push(place);
-              }
-            }
-          }
-        } catch (err) {
-          // Continue with other modes if one fails
-          console.warn(
-            `Error processing mode ${mode} for transport-derived candidates:`,
-            err,
-          );
-        }
-      }
-
-      // Deduplicate transport-derived candidates and limit quantity
-      transportDerivedCandidates = dedupeById(transportDerivedCandidates);
-      if (
-        transportDerivedCandidates.length >
-        TRANSPORT_DERIVED_CANDIDATES_PER_MODE * filters.modes.length
-      ) {
-        transportDerivedCandidates.splice(
-          TRANSPORT_DERIVED_CANDIDATES_PER_MODE * filters.modes.length,
-        );
-      }
-    }
-
-    // Get geography-based candidates (existing behavior as fallback)
-    const geographyCandidates = isLastAllowedHop
-      ? [destination]
-      : dedupeById([
-          destination,
-          ...rankedPlaceNeighbors(
-            state.currentPlace,
-            destination,
-            NEIGHBOR_POOL_FIRST_HOP,
-          ),
-        ]).filter((p) => !state.visitedPlaceIds.has(p.id));
-
-    // Combine candidates: transport-derived first (higher priority), then geography-based
-    const combinedCandidates: Place[] = [];
-    const seenIds = new Set<string>();
-
-    // Add transport-derived candidates first (they're based on actual connections)
-    for (const place of transportDerivedCandidates) {
-      if (place && !seenIds.has(place.id)) {
-        seenIds.add(place.id);
-        combinedCandidates.push(place);
-      }
-    }
-
-    // Add geography-based candidates to fill up to desired pool size
-    const targetPoolSize = isLastAllowedHop
-      ? 1
-      : Math.max(
-          NEIGHBOR_POOL_LATER_HOP,
-          transportDerivedCandidates.length + 2,
-        );
-    for (const place of geographyCandidates) {
-      if (place && combinedCandidates.length >= targetPoolSize) break;
-      if (place && !seenIds.has(place.id)) {
-        seenIds.add(place.id);
-        combinedCandidates.push(place);
-      }
-    }
-
-    const candidates = combinedCandidates.filter((p): p is Place => p !== null);
-
-    await Promise.all(
-      candidates.map(async (candidate) => {
-        await Promise.all(
-          filters.modes.map(async (mode) => {
-            // Allow any sequence of modes - transfer validation and constraints will filter invalid journeys
-            const prevLeg = state.legs[state.legs.length - 1];
-
-            const today = await fetchEdges(
-              state.currentPlace,
-              candidate,
-              mode,
-              dayOffset,
-            );
-            const tomorrow = prevLeg
-              ? await fetchEdges(
-                  state.currentPlace,
-                  candidate,
-                  mode,
-                  dayOffset + 1,
-                )
-              : [];
-            const legs = [...today, ...tomorrow].slice(0, 24);
-            for (const leg of legs) {
-              if (prevLeg) {
-                if (!canConnect(prevLeg, leg, filters)) continue;
-              } else if (!withinDepartureWindow(leg, filters)) {
-                continue;
-              }
-
-              const legFare = leg.precomputed?.fare ?? null;
-              const newCost =
-                legFare == null || state.totalCost == null
-                  ? null
-                  : state.totalCost + legFare;
-              if (!withinBudget(newCost, filters)) continue;
-
-              const gapMin = prevLeg ? leg.depAbsMin - leg.arrAbsMin : 0;
-              const newDuration =
-                state.totalDurationMin +
-                (leg.arrAbsMin - leg.depAbsMin) +
-                gapMin;
-              if (!withinDuration(newDuration, filters)) continue;
-
-              if (
-                candidate.id === destination.id &&
-                !withinArrivalWindow(leg, filters)
-              )
-                continue;
-
-              const nextState: SearchState = {
-                currentPlace: candidate,
-                legs: [...state.legs, leg],
-                visitedPlaceIds: new Set(state.visitedPlaceIds).add(
-                  candidate.id,
-                ),
-                connections: state.legs.length, // about to have state.legs.length+1 legs => that many transfers
-                totalDurationMin: newDuration,
-                totalCost: newCost,
-              };
-              const labelKey = `${candidate.id}|${nextState.legs.length}|${[...nextState.visitedPlaceIds].sort().join(",")}`;
-              const prior = labels.get(labelKey) || [];
-              if (
-                prior.some(
-                  (p) =>
-                    p.arrival <= leg.arrAbsMin &&
-                    p.cost !== null &&
-                    newCost !== null &&
-                    p.cost <= newCost,
-                )
-              )
-                continue;
-              labels.set(
-                labelKey,
-                [...prior, { arrival: leg.arrAbsMin, cost: newCost }]
-                  .sort((a, b) => a.arrival - b.arrival)
-                  .slice(0, 6),
-              );
-              await expand(nextState);
-            }
-          }),
-        );
-      }),
+  function days(prefix: Leg[]) {
+    const earliest = prefix.at(-1)!.arrAbsMin + effective.transferBufferMin;
+    const first = Math.floor(earliest / 1440),
+      last = Math.floor((prefix.at(-1)!.arrAbsMin + maxWait) / 1440);
+    return [...new Set([first, last])].filter((d) => d >= 0 && d <= 7);
+  }
+  async function follow(
+    prefix: Leg[],
+    from: Place,
+    to: Place,
+    mode: Leg["mode"],
+  ) {
+    const lists = await Promise.all(
+      days(prefix).map((day) => edge(from, to, mode, day)),
     );
+    return sample(lists.flat().filter((l) => allowed([...prefix, l])));
   }
 
-  await expand(initialState(origin));
-  return results;
+  // Direct inventory is preserved in full up to a separately disclosed cap.
+  for (const leg of await edge(origin, destination, "bus", 0)) append([leg]);
+  if (filters.maxConnections > 0) {
+    const hubs = deps
+      .neighbors(origin, destination, 3)
+      .filter((p) => p.id !== origin.id && p.id !== destination.id)
+      .slice(0, 3);
+    const first = new Map<string, Leg[]>();
+    await Promise.all(
+      hubs.flatMap((hub) =>
+        modes.map(async (mode) => {
+          first.set(
+            hub.id + "|" + mode,
+            sample(
+              (await edge(origin, hub, mode, 0)).filter((l) => allowed([l])),
+            ),
+          );
+        }),
+      ),
+    );
+    // A bus->train prefix and a train->bus prefix have independent groups.
+    for (const hub of hubs) {
+      await Promise.all(
+        modes.flatMap((a) =>
+          modes
+            .filter((b) => a !== "train" || b !== "train")
+            .map(async (b) => {
+              for (const leg of first.get(hub.id + "|" + a) ?? []) {
+                for (const tail of await follow([leg], hub, destination, b))
+                  append([leg, tail]);
+              }
+            }),
+        ),
+      );
+    }
+    if (filters.maxConnections >= 2) {
+      for (const a of hubs)
+        for (const b of hubs) {
+          if (a.id === b.id) continue;
+          for (const m1 of modes)
+            for (const m2 of modes) {
+              const prefixes: Leg[][] = [];
+              for (const firstLeg of sample(
+                first.get(a.id + "|" + m1) ?? [],
+                6,
+              )) {
+                for (const middle of await follow([firstLeg], a, b, m2))
+                  prefixes.push([firstLeg, middle]);
+              }
+              // Preserve a spread of arrival times within each mode sequence.
+              prefixes.sort(
+                (x, y) => x.at(-1)!.arrAbsMin - y.at(-1)!.arrAbsMin,
+              );
+              const chosen =
+                prefixes.length <= 8
+                  ? prefixes
+                  : Array.from(
+                      { length: 8 },
+                      (_, i) =>
+                        prefixes[Math.floor((i * (prefixes.length - 1)) / 7)],
+                    );
+              for (const m3 of modes) {
+                if (m1 === "train" && m2 === "train" && m3 === "train")
+                  continue;
+                for (const prefix of chosen) {
+                  for (const tail of await follow(prefix, b, destination, m3))
+                    append([...prefix, tail]);
+                }
+              }
+            }
+        }
+    }
+  }
+  const paths = [...groups.values()].flatMap((g) => [...g.values()]);
+  if (limited)
+    recordProviderObservation({
+      provider: "multimodal exploration",
+      mode: "bus",
+      status: "unavailable",
+      count: paths.length,
+      observedAt: new Date().toISOString(),
+      message:
+        "Mixed-route exploration reached its bounded request or combination budget; more connections may exist.",
+    });
+  return paths;
 }

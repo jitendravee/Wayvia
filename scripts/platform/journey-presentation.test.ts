@@ -118,3 +118,20 @@ test("missing local geometry is never replaced with an invented mapped route", (
   assert.ok(actual.markers.some((m) => m.code === "NZM"));
   assert.ok(!actual.markers.some((m) => m.code === "NDLS"));
 });
+test("city-only bus legs never acquire railway-station pins as claimed boarding stops", () => {
+  const journey = fixture();
+  journey.legs[0].mode = "bus";
+  journey.legs[0].from = "Mumbai";
+  journey.legs[0].to = "Ahmedabad";
+  const map = buildJourneyMap(journey);
+  assert.equal(map.markers.length, 0);
+  assert.equal(map.unmappedServices, 1);
+  journey.legs[0].boardingPoint = {
+    label: "Selected bus stop",
+    lat: 19,
+    lon: 73,
+  };
+  const selected = buildJourneyMap(journey);
+  assert.equal(selected.markers.length, 1);
+  assert.equal(selected.markers[0].label, "Selected bus stop");
+});

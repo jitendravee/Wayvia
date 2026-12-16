@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { busSearchEnabled } from "../providers/ixigo/config";
 import { runJourneySearch, type JourneySearchParams } from "../searchJourney";
 import {
   newRecord,
@@ -224,13 +225,10 @@ export async function executeSearch(
         ...(result.warnings || []),
         "Flights are unavailable until a live flight provider is configured.",
       ];
-    if (
-      input.modes.includes("bus") &&
-      process.env.IXIGO_CONTRACT_VERIFIED !== "1"
-    )
+    if (input.modes.includes("bus") && !busSearchEnabled())
       result.warnings = [
         ...(result.warnings || []),
-        "Intercity bus search is disabled pending verification of the provider contract. Regional bus schedules remain available.",
+        "Intercity bus search is disabled by server configuration (BUS_SEARCH_ENABLED=0).",
       ];
     await putRecord(
       {

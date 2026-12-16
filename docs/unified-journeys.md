@@ -76,7 +76,7 @@ Legacy search APIs share the same underlying search engine. UI refetches use the
 
 Replanning changes the remaining journey, preserves completed history and the next usable booked service, and creates a proposal. Acceptance creates an immutable itinerary revision. New purchases are identified. No worker automatically purchases, cancels or refunds tickets. The booking gateway contract is isolated for future in-app integrations.
 
-No unrestricted, verified free nationwide live platform feed was found. The eRail running-status page's service-date parameter remains unverified, so those observations never assign a platform or move a passenger's dated itinerary. Manual updates work immediately. Flights require a real provider; the Ixigo website returned a rate-limit page during validation, so intercity bus discovery remains gated by `IXIGO_CONTRACT_VERIFIED`.
+No unrestricted, verified free nationwide live platform feed was found. The eRail running-status page's service-date parameter remains unverified, so those observations never assign a platform or move a passenger's dated itinerary. Manual updates work immediately. Flights require a real provider. Dated Ixigo v3 intercity bus discovery is enabled by default; see [the multimodal adapter notes](multimodal-buses.md). `BUS_SEARCH_ENABLED=0` explicitly disables bus searches. The old `IXIGO_CONTRACT_VERIFIED` flag is no longer required.
 
 A permitted rail operational adapter can be connected with `RAIL_STATUS_PROVIDER_URL` and optional bearer key. Wayvaya requests `serviceId`, `serviceDate` (boarding date), and `stopCode`. The JSON response contract is:
 
