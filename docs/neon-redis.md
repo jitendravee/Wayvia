@@ -19,6 +19,8 @@ npm run data:sync
 
 ## Redis
 
+For Neon-only local development, set `REDIS_URL=` in `.env.local` and restart `npm run dev`. Searches use the request-triggered runner and an in-process cache; saved records remain in Neon. `ECONNREFUSED 127.0.0.1:56379` means a local Redis URL is enabled but the service is not running. `npm run dev` starts Next.js; it does not start Redis or a queue worker. Enable Redis only when both Redis and the worker are available.
+
 The app uses BullMQ with ioredis. Both web and worker need the same Redis instance and queue namespace. A managed provider must support TCP/TLS, Lua and blocking Redis operations; an HTTP REST endpoint alone is insufficient.
 
 For Upstash:
