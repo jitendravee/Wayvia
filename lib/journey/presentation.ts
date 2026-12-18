@@ -1,5 +1,61 @@
-import type { AnnotatedJourney } from "../../app/types";
+import type { AnnotatedJourney, AnnotatedLeg } from "../../app/types";
+import { getStationCoord } from "../geo";
 import { dateAtOffset } from "./service-date";
+
+export function serviceEndpoint(leg: AnnotatedLeg, side: "from" | "to") {
+  const code =
+    side === "from"
+      ? leg.boardingStation || leg.from
+      : leg.deboardingStation || leg.to;
+  const supplied = side === "from" ? leg.boardingPoint : leg.alightingPoint;
+  if (supplied?.label) return supplied.label;
+  const name = leg.mode === "train" ? getStationCoord(code)?.name : undefined;
+  return name && name.toUpperCase() !== code.toUpperCase()
+    ? `${name} (${code})`
+    : code;
+}
+
+export function journeyLegDetails(
+  journey: AnnotatedJourney,
+  searchDate?: string,
+) {
+  return journey.legs.map((leg, i) => {
+    const next = journey.legs[i + 1];
+    const sameTrain =
+      !!next &&
+      leg.mode === "train" &&
+      next.mode === "train" &&
+      !!next.isSameTrainSplit &&
+      next.trainNo === leg.trainNo &&
+      (leg.deboardingStation || leg.to) === (next.boardingStation || next.from);
+    return {
+      leg,
+      from: serviceEndpoint(leg, "from"),
+      to: serviceEndpoint(leg, "to"),
+      departure: leg.departure.replace(".", ":"),
+      arrival: leg.arrival.replace(".", ":"),
+      fromDate: searchDate
+        ? dateAtOffset(searchDate, Math.floor(leg.depAbsMin / 1440))
+        : undefined,
+      toDate: searchDate
+        ? dateAtOffset(searchDate, Math.floor(leg.arrAbsMin / 1440))
+        : undefined,
+      transfer: next
+        ? {
+            minutes: next.depAbsMin - leg.arrAbsMin,
+            sameTrain,
+            from: serviceEndpoint(leg, "to"),
+            to: serviceEndpoint(next, "from"),
+            sameStop:
+              leg.mode === "train" &&
+              next.mode === "train" &&
+              (leg.deboardingStation || leg.to) ===
+                (next.boardingStation || next.from),
+          }
+        : undefined,
+    };
+  });
+}
 /** A partial first-mile plan must not replace the departure time of an intercity
  * duration. Both endpoints are required before presenting door-to-door timing. */
 export function journeyCardTiming(

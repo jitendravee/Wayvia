@@ -21,6 +21,14 @@ import {
 import JourneyCard from "./JourneyCard";
 import type { DoorPreferences } from "@/lib/door-to-door/types";
 import JourneyMap from "./JourneyMap";
+import JourneyComparison from "./JourneyComparison";
+import {
+  filterLeg,
+  refineLeg,
+  sameSearchRequest,
+  type LegQueryState,
+  type RefineOpts,
+} from "@/lib/journey/filter-state";
 import JourneyInspector, { type JourneyDraft } from "./JourneyInspector";
 import MobileJourneySheet from "./MobileJourneySheet";
 import PartialMatchCard from "./PartialMatchCard";
@@ -29,9 +37,9 @@ import Pagination from "./Pagination";
 import LegTabs, { LegTabItem } from "./LegTabs";
 import {
   DEFAULT_FILTERS,
+  resetFilters,
+  activeFilterCount,
   FilterState,
-  maxDurationInSet,
-  maxFareInSet,
   buildLeadList,
   TransportFilter,
 } from "./filters";
@@ -42,7 +50,6 @@ import {
   journeySignature,
 } from "@/lib/score";
 import type { MultiSearchResponse, SearchResponse, TripLeg } from "../types";
-import { useDebouncedArray } from "@/lib/hooks/useDebouncedValue";
 import { toSearchParams, fetchSearch, SearchParams } from "@/lib/query/search";
 import NoResultsState from "./Noresultsstate";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
@@ -54,6 +61,9 @@ interface Props {
   maxConnections: 1 | 2 | 3;
   pageSize: number;
   initialTransport?: TransportFilter;
+  onSettingsChange?: (
+    settings: RefineOpts & { transport: TransportFilter },
+  ) => void;
 }
 
 /**
@@ -65,23 +75,6 @@ interface Props {
  * off all of this, so there's no separate "loading"/"data" useState pair
  * to keep in sync by hand anymore.
  */
-interface LegQueryState {
-  travelClass: string;
-  quota: string;
-  maxConnections: 1 | 2 | 3;
-  maxHubs: number;
-  modes: string[];
-  page: number;
-  filters: FilterState;
-}
-
-interface RefineOpts {
-  travelClass?: string;
-  quota?: string;
-  maxConnections?: 1 | 2 | 3;
-  maxHubs?: number;
-}
-
 /**
  * One trip's results, one leg at a time — whether the trip has 1 leg (an
  * ordinary single search) or several (multi-city). There's no separate
@@ -111,8 +104,10 @@ export default function MultiLegResults({
   maxConnections,
   pageSize,
   initialTransport,
+  onSettingsChange,
 }: Props) {
   const [legs] = useState<TripLeg[]>(initial.legs);
+  const [initialDoorPreferences] = useState(doorPreferences);
   const router = useRouter();
   const pathname = usePathname();
   const routerSearchParams = useSearchParams();
@@ -125,7 +120,7 @@ export default function MultiLegResults({
     [initialTransport],
   );
 
-  const [legStates, setLegStates] = useState<LegQueryState[]>(
+  const [initialLegStates] = useState<LegQueryState[]>(
     initial.results.map((data) => ({
       travelClass: data.travelClass ?? "3A",
       quota: data.quota ?? "GN",
@@ -144,6 +139,7 @@ export default function MultiLegResults({
     })),
   );
 
+  const [legStates, setLegStates] = useState(initialLegStates);
   const [activeIndex, setActiveIndex] = useState(0);
 
   function patchLegState(i: number, patch: Partial<LegQueryState>) {
@@ -152,6 +148,26 @@ export default function MultiLegResults({
     );
   }
   const singleTransport = legStates[0]?.filters.transport;
+  const singleClass = legStates[0]?.travelClass;
+  const singleQuota = legStates[0]?.quota;
+  const singleHubs = legStates[0]?.maxHubs;
+  const singleConnections = legStates[0]?.maxConnections;
+  useEffect(() => {
+    onSettingsChange?.({
+      travelClass: singleClass,
+      quota: singleQuota,
+      maxHubs: singleHubs,
+      maxConnections: singleConnections,
+      transport: singleTransport,
+    });
+  }, [
+    onSettingsChange,
+    singleClass,
+    singleQuota,
+    singleHubs,
+    singleConnections,
+    singleTransport,
+  ]);
   useEffect(() => {
     if (legs.length !== 1) return;
     const liveTransport = singleTransport;
@@ -161,36 +177,40 @@ export default function MultiLegResults({
     const currentlyInUrl = current.get("transport");
     const desired = liveTransport === "any" ? null : liveTransport;
 
-    if (currentlyInUrl === desired) return; // already in sync, avoid a no-op replace
+    const modes =
+      liveTransport === "train"
+        ? "train"
+        : liveTransport === "bus"
+          ? "bus"
+          : "train,bus";
+    if (
+      currentlyInUrl === desired &&
+      current.get("class") === singleClass &&
+      current.get("quota") === singleQuota &&
+      current.get("modes") === modes
+    )
+      return;
+    current.set("class", singleClass);
+    current.set("quota", singleQuota);
+    current.set("modes", modes);
 
     if (desired) current.set("transport", desired);
     else current.delete("transport");
 
     const qs = current.toString();
     router.replace(qs ? `${pathname}?${qs}` : pathname, { scroll: false });
-  }, [legs.length, singleTransport, pathname, router, routerSearchParams]);
-
-  // Debounce only the two continuous slider filters (maxFare/maxDuration) —
-  // every other filter (connections, transport, departure/arrival window,
-  // confirmed-only, sort) is a single click/tap and refetches immediately.
-  // One hook call each (not one per leg, which would break rules-of-hooks
-  // for a variable-length leg list) debouncing the whole per-leg array.
-  const debouncedMaxFares = useDebouncedArray(
-    legStates.map((s) => s.filters.maxFare),
-    400,
-  );
-  const debouncedMaxDurations = useDebouncedArray(
-    legStates.map((s) => s.filters.maxDuration),
-    400,
-  );
+  }, [
+    legs.length,
+    singleTransport,
+    singleClass,
+    singleQuota,
+    pathname,
+    router,
+    routerSearchParams,
+  ]);
 
   const searchParamsPerLeg: SearchParams[] = legs.map((leg, i) => {
     const s = legStates[i];
-    const effectiveFilters: FilterState = {
-      ...s.filters,
-      maxFare: debouncedMaxFares[i],
-      maxDuration: debouncedMaxDurations[i],
-    };
     return toSearchParams(
       {
         door: doorPreferences
@@ -211,42 +231,32 @@ export default function MultiLegResults({
         page: s.page,
         pageSize,
       },
-      effectiveFilters,
+      s.filters,
     );
   });
 
-  // Does this leg's current params still match exactly what PageClient's
-  // initial fetch (doSearch/doMultiSearch — page 1, DEFAULT_FILTERS) sent?
-  // If so, hydrate from the response already in hand instead of refetching
-  // it on mount.
-  function matchesInitialFetch(
-    params: SearchParams,
-    leg: TripLeg,
-    initialRes?: SearchResponse,
-  ): boolean {
-    if (!initialRes || !initialRes.results) return false;
-    if (params.transport !== "any") {
-      const hasViolatingJourney = initialRes.results.all.some((j) => {
-        if (params.transport === "mixed") return j.modesUsed.length <= 1;
-        return j.modesUsed.length !== 1 || j.modesUsed[0] !== params.transport;
-      });
-      if (hasViolatingJourney) return false;
-    }
-    return (
-      params.page === 1 &&
-      params.sort === initialFilters.sort &&
-      params.connections === initialFilters.connections &&
-      params.confirmedOnly === initialFilters.confirmedOnly &&
-      params.departure === initialFilters.departure &&
-      params.arrival === initialFilters.arrival &&
-      params.maxFare === initialFilters.maxFare &&
-      params.maxDuration === initialFilters.maxDuration &&
-      params.transport === initialFilters.transport &&
-      params.from === leg.from &&
-      params.to === leg.to &&
-      params.date === leg.date
-    );
-  }
+  const initialParams = legs.map((leg, i) =>
+    toSearchParams(
+      {
+        ...leg,
+        pageSize,
+        page: 1,
+        travelClass: initialLegStates[i].travelClass,
+        quota: initialLegStates[i].quota,
+        maxHubs: initialLegStates[i].maxHubs,
+        maxConnections: initialLegStates[i].maxConnections,
+        door: initialDoorPreferences
+          ? {
+              ...initialDoorPreferences,
+              includeFirstMile: i === 0,
+              includeLastMile: i === legs.length - 1,
+            }
+          : undefined,
+        modes: initialLegStates[i].modes as SearchParams["modes"],
+      },
+      initialLegStates[i].filters,
+    ),
+  );
 
   // One query per leg, all declared up front (legs.length is fixed for a
   // given trip) — useQueries is the array-based counterpart to useQuery for
@@ -258,7 +268,7 @@ export default function MultiLegResults({
     queries: searchParamsPerLeg.map((params, i) => ({
       queryKey: ["journey-search", params] as const,
       queryFn: () => fetchSearch(params),
-      initialData: matchesInitialFetch(params, legs[i], initial.results[i])
+      initialData: sameSearchRequest(params, initialParams[i])
         ? initial.results[i]
         : undefined,
       staleTime: 60000,
@@ -307,25 +317,22 @@ export default function MultiLegResults({
         }}
         filters={activeState.filters}
         maxHubs={activeState.maxHubs}
+        travelClass={activeState.travelClass}
+        quota={activeState.quota}
+        maxConnections={activeState.maxConnections}
         onFiltersChange={(filters) =>
-          patchLegState(activeIndex, { filters, page: 1 })
+          setLegStates((prev) =>
+            prev.map((state, i) =>
+              i === activeIndex ? filterLeg(state, filters) : state,
+            ),
+          )
         }
         onRefine={(next: RefineOpts) =>
-          patchLegState(activeIndex, {
-            ...(next.travelClass !== undefined
-              ? { travelClass: next.travelClass }
-              : {}),
-            ...(next.quota !== undefined ? { quota: next.quota } : {}),
-            ...(next.maxConnections !== undefined
-              ? { maxConnections: next.maxConnections }
-              : {}),
-            ...(next.maxHubs !== undefined ? { maxHubs: next.maxHubs } : {}),
-            // A refine changes the underlying candidate set out from under
-            // the person — same as before, drop whatever display filter
-            // they'd picked for the old set, and go back to page 1.
-            filters: DEFAULT_FILTERS,
-            page: 1,
-          })
+          setLegStates((prev) =>
+            prev.map((state, i) =>
+              i === activeIndex ? refineLeg(state, next) : state,
+            ),
+          )
         }
         onPageChange={(page) => patchLegState(activeIndex, { page })}
       />
@@ -345,6 +352,9 @@ function LegPanel({
   loading,
   filters,
   maxHubs,
+  travelClass,
+  quota,
+  maxConnections,
   onFiltersChange,
   onRefine,
   onPageChange,
@@ -357,6 +367,9 @@ function LegPanel({
   loading: boolean;
   filters: FilterState;
   maxHubs: number;
+  travelClass: string;
+  quota: string;
+  maxConnections: 1 | 2 | 3;
   onFiltersChange: (f: FilterState) => void;
   onRefine: (next: RefineOpts) => void;
   onPageChange: (page: number) => void;
@@ -402,16 +415,16 @@ function LegPanel({
     [effectiveRanked],
   );
   const index = displayList.findIndex(
-      ({ journey }) =>
-        (journey.journeyId || journeySignature(journey)) === selectedKey,
+      ({ journey }) => journeySignature(journey) === selectedKey,
     ),
     selectedIndex = index < 0 ? 0 : index;
   const selected = displayList[selectedIndex]?.journey,
     summary = data.seatSummary;
   const count = data.pagination?.total ?? displayList.length;
+  const appliedFilters = activeFilterCount(filters);
   function inspect(journey: typeof selected, nextView: "map" | "timeline") {
     if (!journey) return;
-    setSelectedKey(journey.journeyId || journeySignature(journey));
+    setSelectedKey(journeySignature(journey));
     setView(nextView);
     if (isMobile) setSheetOpen(true);
   }
@@ -460,7 +473,9 @@ function LegPanel({
                 day: "numeric",
                 month: "short",
               })}{" "}
-              · {data.travelClass || "3A"} · {data.quota || "GN"}
+              {filters.transport === "bus"
+                ? "· Bus services"
+                : `· Train class ${travelClass} · ${quota}`}
             </span>
           </p>
         </div>
@@ -483,6 +498,7 @@ function LegPanel({
             { key: "best", label: "Best with seats" },
             { key: "fastest", label: "Fastest" },
             { key: "cheapest", label: "Lowest fare" },
+            { key: "fewestChanges", label: "Fewest changes" },
           ].map((option) => (
             <button
               key={option.key}
@@ -507,7 +523,16 @@ function LegPanel({
           onClick={() => setAdvancedOpen(!advancedOpen)}
         >
           <SlidersHorizontal size={14} />
-          Class & filters
+          {filters.transport === "bus"
+            ? "Bus filters"
+            : filters.transport === "train"
+              ? "Train filters"
+              : "Journey filters"}
+          {appliedFilters > 0 && (
+            <span className="wv-filter-count" aria-hidden="true">
+              {appliedFilters}
+            </span>
+          )}
         </button>
         <div className="wv-mobile-view-switch">
           <button
@@ -559,17 +584,11 @@ function LegPanel({
           <FiltersBar
             filters={filters}
             onChange={onFiltersChange}
-            fareCeiling={
-              effectiveRanked ? maxFareInSet(effectiveRanked.all) : 0
-            }
-            durationCeiling={
-              effectiveRanked ? maxDurationInSet(effectiveRanked.all) : 0
-            }
             resultCount={count}
-            travelClass={data.travelClass ?? "3A"}
-            quota={data.quota ?? "GN"}
+            travelClass={travelClass}
+            quota={quota}
             maxHubs={maxHubs}
-            maxConnections={data.maxConnections ?? 2}
+            maxConnections={maxConnections}
             onRefine={onRefine}
             refining={loading}
           />
@@ -630,23 +649,73 @@ function LegPanel({
           the previous check.
         </p>
       )}
-      {!effectiveRanked && (
-        <NoResultsState
-          from={data.from}
-          to={data.to}
-          date={leg.date}
-          partialCount={data.partial?.length ?? 0}
-          partialAnchorId="partial-matches"
-          suggestion={data.suggestion ?? undefined}
-          onWidenSearch={
-            data.suggestion
-              ? () =>
-                  onRefine({ maxConnections: data.suggestion!.nextConnections })
-              : undefined
-          }
-          loading={loading}
-        />
-      )}
+      {!effectiveRanked &&
+        !loading &&
+        (appliedFilters > 0 ||
+          filters.transport === "bus" ||
+          filters.transport === "mixed") && (
+          <div className="wv-empty-filters">
+            <h3>
+              {appliedFilters
+                ? "No journeys match these filters"
+                : `No ${filters.transport === "bus" ? "bus" : "train + bus"} journeys returned`}
+            </h3>
+            <p>
+              {appliedFilters
+                ? "Try a wider time window, fare limit or duration. Your transport and train preferences will stay selected."
+                : "Try another date or transport option. Review coverage notes for missing provider data; an empty result does not mean no service exists."}
+            </p>
+            {appliedFilters > 0 && (
+              <button
+                type="button"
+                onClick={() => onFiltersChange(resetFilters(filters.transport))}
+              >
+                Reset filters
+              </button>
+            )}
+            <button type="button" onClick={() => setAdvancedOpen(true)}>
+              Review filters
+            </button>
+          </div>
+        )}
+      {!effectiveRanked &&
+        !loading &&
+        appliedFilters === 0 &&
+        filters.transport !== "bus" &&
+        filters.transport !== "mixed" && (
+          <NoResultsState
+            from={data.from}
+            to={data.to}
+            date={leg.date}
+            partialCount={data.partial?.length ?? 0}
+            partialAnchorId="partial-matches"
+            suggestion={data.suggestion ?? undefined}
+            onWidenSearch={
+              data.suggestion
+                ? () =>
+                    onRefine({
+                      maxConnections: data.suggestion!.nextConnections,
+                    })
+                : undefined
+            }
+            loading={loading}
+          />
+        )}
+      <JourneyComparison
+        journeys={
+          data.overviewJourneys ?? displayList.map(({ journey }) => journey)
+        }
+        preferences={doorPreferences}
+        selectedKey={selected ? journeySignature(selected) : null}
+        disabled={loading}
+        onSelect={(journey) => {
+          setSelectedKey(journeySignature(journey));
+          // The overview is global; its five leading available options live on page 1.
+          if (page !== 1) onPageChange(1);
+          setView("map");
+          if (isMobile && page === 1) setSheetOpen(true);
+        }}
+      />
       {selected && (
         <div
           className={`wv-journey-workspace ${mapExpanded ? "mobile-map-expanded" : ""}`}
@@ -720,13 +789,14 @@ function LegPanel({
             </p>
             {!loading &&
               summary?.available === 0 &&
-              (data.maxConnections ?? 2) < 3 && (
+              filters.transport === "train" &&
+              maxConnections < 3 && (
                 <button
                   type="button"
                   className="wayvaya-button-secondary w-full"
                   onClick={() =>
                     onRefine({
-                      maxConnections: ((data.maxConnections ?? 2) + 1) as 2 | 3,
+                      maxConnections: (maxConnections + 1) as 2 | 3,
                     })
                   }
                 >

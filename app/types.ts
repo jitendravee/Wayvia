@@ -227,6 +227,8 @@ export interface SearchResponse {
   results: RankedResults | null;
   /** Labeled, deduplicated set (≤6) of the best routes for this search, each with its full stop list — the data source for the "ways to get there" overview map showing every option at once, numbered and colored. Empty when there are no results. */
   mapOverview?: MapOverviewEntry[];
+  /** Global first five available-seat options after filtering, before pagination. */
+  overviewJourneys?: AnnotatedJourney[];
   pagination?: PaginationMeta;
   partial?: PartialCoverage[];
   error?: string;

@@ -22,9 +22,9 @@ export interface FilterState {
   /** Arrival-time window, same buckets as `departure` but checked against the last leg's arrival. */
   arrival: DepartureWindow;
   maxFare: number | null; // null = no cap
-  /** Total door-to-door duration cap, in minutes. null = no cap. */
+  /** Intercity duration, including waits, in minutes. null = no cap. */
   maxDuration: number | null;
-  /** Which mode(s) a journey must use to show up — client-side only, since the backend already searched every mode. */
+  /** Also selects which providers the server searches. */
   transport: TransportFilter;
 }
 
@@ -64,9 +64,33 @@ export const TRANSPORT_OPTIONS: { value: TransportFilter; label: string }[] = [
   { value: "any", label: "All modes" },
   { value: "train", label: "Train" },
   { value: "bus", label: "Bus" },
-  { value: "flight", label: "Flight" },
-  { value: "mixed", label: "Mix (multimodal)" },
+  { value: "mixed", label: "Train + bus" },
 ];
+
+export function normalizeFilters(filters: FilterState): FilterState {
+  const connections =
+    filters.transport === "mixed" && filters.connections === "direct"
+      ? "any"
+      : (filters.transport === "bus" || filters.transport === "mixed") &&
+          filters.connections === "threeChanges"
+        ? "twoChanges"
+        : filters.connections;
+  return { ...filters, connections };
+}
+
+/** Clearing display preferences must never switch the selected transport. */
+export function resetFilters(transport: TransportFilter): FilterState {
+  return { ...DEFAULT_FILTERS, transport };
+}
+
+export function activeFilterCount(filters: FilterState) {
+  return (Object.keys(DEFAULT_FILTERS) as (keyof FilterState)[]).filter(
+    (key) =>
+      key !== "sort" &&
+      key !== "transport" &&
+      filters[key] !== DEFAULT_FILTERS[key],
+  ).length;
+}
 /** Which badge (if any) a journey card should show, relative to the rest of its result set. */
 export function tagFor(
   journey: AnnotatedJourney,
@@ -159,8 +183,7 @@ export function applyFilters(
       return false;
     if (
       filters.maxFare !== null &&
-      j.totalFare !== null &&
-      j.totalFare > filters.maxFare
+      (j.totalFare === null || j.totalFare > filters.maxFare)
     )
       return false;
     if (

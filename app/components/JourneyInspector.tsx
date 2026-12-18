@@ -149,7 +149,10 @@ export default function JourneyInspector({
               month: "short",
               year: "numeric",
             })}{" "}
-            · {travelClass} · {quota} · All times IST
+            {journey.legs.some((leg) => leg.mode === "train")
+              ? `· Train ${travelClass} · ${quota}`
+              : "· Bus services"}{" "}
+            · All times IST
           </p>
         </div>
         {onClose && (

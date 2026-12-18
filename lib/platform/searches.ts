@@ -207,6 +207,7 @@ export async function executeSearch(
     if (result.results) {
       const all = new Set([
         ...result.results.all,
+        ...(result.overviewJourneys ?? []),
         result.results.bestOverall,
         result.results.fastest,
         result.results.easiest,

@@ -5,6 +5,7 @@ import {
 } from "@/lib/availability";
 import { rankJourneys, buildNarrative, summarizeSeats } from "@/lib/score";
 import { buildMapOverview } from "@/lib/mapOverview";
+import { leadingAvailableJourneys } from "./journey/comparison";
 import type { Mode } from "@/lib/graph/types";
 import type { SearchResponse } from "@/app/types";
 import type {
@@ -492,6 +493,7 @@ async function buildSearchResponseFromCandidateResult(
     doorEvaluatedCount: doorEvaluation?.evaluated,
     results: pagedResults,
     mapOverview: buildMapOverview(ranked),
+    overviewJourneys: leadingAvailableJourneys(ranked?.all ?? []),
     pagination,
     partial: annotatedPartial,
   };

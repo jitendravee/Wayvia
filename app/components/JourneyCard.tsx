@@ -14,8 +14,11 @@ import {
 import type { AnnotatedJourney, AnnotatedLeg } from "../types";
 import type { DoorPreferences } from "@/lib/door-to-door/types";
 import { journeySeatStatus, physicalChanges } from "@/lib/score";
-import { getStationCityName } from "@/lib/geo";
-import { journeyCardTiming } from "@/lib/journey/presentation";
+import {
+  journeyCardTiming,
+  journeyLegDetails,
+  serviceEndpoint,
+} from "@/lib/journey/presentation";
 import { durationLabel } from "./status";
 export function AvailabilityPill({
   leg,
@@ -143,7 +146,9 @@ export default function JourneyCard({
           <div>
             <strong>{departure}</strong>
             <span>
-              {getStationCityName(first.boardingStation || first.from)}
+              {complete && doorPreferences?.origin
+                ? doorPreferences.origin.label
+                : serviceEndpoint(first, "from")}
             </span>
             {startDate && (
               <small className="wv-option-date">{shortDate(startDate)}</small>
@@ -163,7 +168,11 @@ export default function JourneyCard({
               {arrival}
               {timing.dayChange > 0 && <sup>+{timing.dayChange}</sup>}
             </strong>
-            <span>{getStationCityName(last.deboardingStation || last.to)}</span>
+            <span>
+              {complete && doorPreferences?.destination
+                ? doorPreferences.destination.label
+                : serviceEndpoint(last, "to")}
+            </span>
             {endDate && (
               <small className="wv-option-date">{shortDate(endDate)}</small>
             )}
@@ -171,20 +180,7 @@ export default function JourneyCard({
         </div>
         <div className="wv-service-strip">
           {doorPreferences?.origin && access("first-mile")}{" "}
-          {journey.legs.map((leg, i) => {
-            const Icon = icons[leg.mode];
-            return (
-              <span className="wv-service" key={i}>
-                {i > 0 && <ChevronRight size={12} />}
-                <Icon size={14} />
-                <b title={leg.trainName}>
-                  {leg.mode === "train"
-                    ? leg.trainNo
-                    : leg.trainName.split(" · ")[0]}
-                </b>
-              </span>
-            );
-          })}
+          {doorPreferences?.origin && <span>Local access</span>}
           {doorPreferences?.destination && (
             <>
               <ChevronRight size={12} />
@@ -192,15 +188,58 @@ export default function JourneyCard({
             </>
           )}
         </div>
-        <div className="wv-seat-row">
-          {journey.legs.map((leg, i) => (
-            <AvailabilityPill key={i} leg={leg} />
-          ))}
+        <div
+          className="wv-card-itinerary"
+          aria-label="Services and transfer times"
+        >
+          {journeyLegDetails(journey, searchDate).map((step, i) => {
+            const Icon = icons[step.leg.mode];
+            return (
+              <div key={i}>
+                <div className="wv-card-service">
+                  <Icon size={15} />
+                  <strong>
+                    {step.leg.mode === "train"
+                      ? `${step.leg.trainNo} · ${step.leg.trainName}`
+                      : step.leg.trainName}
+                  </strong>
+                  <AvailabilityPill leg={step.leg} />
+                </div>
+                <div className="wv-card-leg-route">
+                  <div>
+                    <b>{step.departure}</b>
+                    <span>{step.from}</span>
+                    {step.fromDate && <small>{shortDate(step.fromDate)}</small>}
+                  </div>
+                  <ArrowRight size={13} />
+                  <div>
+                    <b>{step.arrival}</b>
+                    <span>{step.to}</span>
+                    {step.toDate && <small>{shortDate(step.toDate)}</small>}
+                  </div>
+                </div>
+                {step.transfer && (
+                  <div
+                    className={`wv-card-transfer ${step.transfer.minutes < 0 ? "is-invalid" : ""}`}
+                  >
+                    <Clock3 size={12} />
+                    <span>
+                      {step.transfer.minutes < 0
+                        ? "Connection overlaps — review timings"
+                        : step.transfer.sameTrain
+                          ? `${durationLabel(step.transfer.minutes)} halt · Same train · ticket split at ${step.transfer.from}. Seat or coach may change.`
+                          : `${durationLabel(step.transfer.minutes)} ${step.transfer.sameStop ? `wait at ${step.transfer.from}` : `transfer window · ${step.transfer.from} → ${step.transfer.to}`}`}
+                    </span>
+                  </div>
+                )}
+              </div>
+            );
+          })}
         </div>
         <div className="wv-option-bottom">
           <span>
             <Clock3 size={12} />
-            {complete ? "Door to door" : "Between stations"}
+            {complete ? "Door to door" : "Intercity journey"}
           </span>
           <div className="wv-option-fare">
             <strong>

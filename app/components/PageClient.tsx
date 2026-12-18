@@ -1,6 +1,6 @@
 "use client";
 /* eslint-disable react-hooks/set-state-in-effect -- Hydrate the existing share-link search contract once on mount. */
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import SearchForm, {
   ALL_SEARCH_MODES,
@@ -21,6 +21,7 @@ import CoveragePanel from "./CoveragePanel";
 import ActiveTrips from "./ActiveTrips";
 import { Route } from "lucide-react";
 import "../styles/planner.css";
+import type { RefineOpts } from "@/lib/journey/filter-state";
 const PAGE_SIZE = 10;
 
 export function PageInner() {
@@ -62,6 +63,23 @@ export function PageInner() {
   });
   const searchParams = useSearchParams();
   const activeSearchAbortRef = useRef<AbortController | null>(null);
+  const rememberSettings = useCallback(
+    (settings: RefineOpts & { transport: TransportFilter }) => {
+      const { transport, ...rail } = settings;
+      setForm((previous) => ({
+        ...previous,
+        ...rail,
+        modes:
+          transport === "train"
+            ? ["train"]
+            : transport === "bus"
+              ? ["bus"]
+              : ALL_SEARCH_MODES,
+      }));
+      setInitialTransport(transport);
+    },
+    [],
+  );
 
   useEffect(() => {
     return () => {
@@ -291,13 +309,11 @@ export function PageInner() {
           setForm(effective);
           if (transport) setInitialTransport(transport);
           setExtraStops(
-            parsed
-              .slice(0, -1)
-              .map((l, i) => ({
-                id: `url-${i}`,
-                to: l.to,
-                date: parsed[i + 1].date,
-              })),
+            parsed.slice(0, -1).map((l, i) => ({
+              id: `url-${i}`,
+              to: l.to,
+              date: parsed[i + 1].date,
+            })),
           );
           doMultiSearch(parsed, transport ?? undefined, effective);
           return;
@@ -415,6 +431,7 @@ export function PageInner() {
           maxConnections={form.maxConnections}
           pageSize={PAGE_SIZE}
           initialTransport={initialTransport}
+          onSettingsChange={rememberSettings}
           doorPreferences={form.door}
         />
       )}

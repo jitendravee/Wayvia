@@ -2470,3 +2470,427 @@
   font-size: 11px;
   line-height: 1.6;
 }
+
+/* Contextual filters share one layout on every screen. */
+.wv-filter-panel {
+  color: #334155;
+}
+.wv-filter-panel header {
+  display: flex;
+  align-items: start;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 18px;
+}
+.wv-filter-panel h3 {
+  font-size: 16px;
+  font-weight: 700;
+  color: #202c40;
+}
+.wv-filter-panel header p,
+.wv-rail-filters > p {
+  font-size: 12px;
+  color: #627085;
+  margin-top: 4px;
+  line-height: 1.6;
+}
+.wv-filter-panel header button {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  padding: 9px 11px;
+  border: 1px solid #dce1e9;
+  border-radius: 9px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.wv-filter-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 18px;
+  min-width: 0;
+}
+.wv-filter-availability {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: start;
+  gap: 10px;
+  padding: 12px;
+  background: #f3f8f6;
+  border: 1px solid #dcebe4;
+  border-radius: 10px;
+}
+.wv-filter-availability input {
+  width: 17px;
+  height: 17px;
+  margin-top: 2px;
+  accent-color: #7052e8;
+}
+.wv-filter-availability strong {
+  display: block;
+  font-size: 13px;
+  font-weight: 600;
+}
+.wv-filter-field,
+.wv-filter-field > label {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 0;
+}
+.wv-filter-field > span,
+.wv-filter-field > label > span {
+  font-size: 12px;
+  font-weight: 650;
+}
+.wv-filter-field select,
+.wv-filter-field input {
+  border: 1px solid #d9e0e9;
+  background: #fafbfc;
+  border-radius: 9px;
+  padding: 10px;
+  font: inherit;
+  font-size: 13px;
+  min-width: 0;
+  width: 100%;
+  height: 42px;
+}
+.wv-filter-panel small {
+  display: block;
+  font-size: 11px;
+  line-height: 1.6;
+  color: #66758a;
+  font-weight: 400;
+}
+.wv-filter-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+.wv-filter-chips button {
+  padding: 8px 10px;
+  border: 1px solid #dce1e9;
+  border-radius: 8px;
+  font-size: 12px;
+  background: white;
+}
+.wv-filter-chips button[aria-pressed="true"] {
+  border-color: #7052e8;
+  color: #5537bc;
+  background: #f1edfc;
+  font-weight: 650;
+}
+.wv-rail-filters {
+  margin-top: 22px;
+  padding: 17px 0 0;
+  border-top: 1px solid #e8ebf0;
+  min-width: 0;
+}
+.wv-rail-filters legend {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+  font-weight: 650;
+  padding-right: 10px;
+}
+.wv-rail-filters > .wv-filter-chips {
+  margin-top: 12px;
+}
+.wv-filter-coverage {
+  margin-top: 18px;
+  font-size: 12px;
+}
+.wv-filter-coverage summary {
+  cursor: pointer;
+  padding: 8px 0;
+  color: #5f4b9d;
+}
+.wv-filter-coverage .wv-filter-grid {
+  margin-top: 10px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.wv-filter-mode-note {
+  display: flex;
+  align-items: start;
+  gap: 10px;
+  font-size: 12px;
+  line-height: 1.7;
+  padding: 14px;
+  background: #f4f6f9;
+  border-radius: 10px;
+  margin-top: 18px;
+}
+.wv-filter-mode-note svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+.wv-filter-panel footer {
+  border-top: 1px solid #e8ebf0;
+  margin-top: 18px;
+  padding-top: 12px;
+  font-size: 11px;
+  color: #66758a;
+}
+.wv-filter-panel :disabled {
+  cursor: wait;
+  opacity: 0.6;
+}
+.wv-filter-panel :is(button, input, select):focus-visible,
+.wv-comparison button:focus-visible {
+  outline: 3px solid #a994ec;
+  outline-offset: 3px;
+}
+/* Each service exposes its route and the time available for a change. */
+.wv-card-itinerary {
+  display: grid;
+  gap: 12px;
+  margin: 14px 0;
+  text-align: left;
+}
+.wv-card-service {
+  display: flex;
+  gap: 7px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.wv-card-service > svg {
+  flex-shrink: 0;
+  color: #7659bd;
+}
+.wv-card-service > strong {
+  flex: 1;
+  min-width: 100px;
+  overflow-wrap: anywhere;
+  font-size: 11px;
+  font-weight: 650;
+  line-height: 1.5;
+  color: #3e4b60;
+}
+.wv-card-service .wv-leg-seat {
+  font-size: 10px;
+}
+.wv-card-leg-route {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 13px minmax(0, 1fr);
+  gap: 10px;
+  align-items: center;
+  margin: 8px 0 0 22px;
+}
+.wv-card-leg-route > div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.wv-card-leg-route b {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: #29374d;
+}
+.wv-card-leg-route span {
+  font-size: 11px;
+  line-height: 1.5;
+  color: #54647b;
+  overflow-wrap: anywhere;
+}
+.wv-card-leg-route small {
+  font-size: 10px;
+  color: #7a8699;
+}
+.wv-card-leg-route > svg {
+  color: #9b91b0;
+}
+.wv-card-transfer {
+  display: flex;
+  align-items: start;
+  gap: 7px;
+  margin: 10px 0 0 22px;
+  padding: 8px 10px;
+  background: #fbf6ea;
+  border-left: 2px solid #e2c58c;
+  border-radius: 0 7px 7px 0;
+  color: #79633c;
+  font-size: 10px;
+  line-height: 1.6;
+}
+.wv-card-transfer > svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+.wv-card-transfer.is-invalid {
+  color: #a23b35;
+  background: #fff0ed;
+}
+/* The global comparison is independent of the selected journey inspector. */
+.wv-comparison {
+  border: 1px solid #e0e4ec;
+  border-radius: 15px;
+  background: white;
+  overflow: hidden;
+  margin: 6px 0 22px;
+}
+.wv-comparison-heading {
+  display: flex;
+  width: 100%;
+  gap: 12px;
+  align-items: center;
+  padding: 16px 18px;
+  text-align: left;
+  background: #fcfcfe;
+}
+.wv-comparison-heading > svg {
+  flex-shrink: 0;
+  color: #7052e8;
+}
+.wv-comparison-heading > span {
+  flex: 1;
+}
+.wv-comparison-heading strong {
+  display: block;
+  font-size: 14px;
+  font-weight: 650;
+  color: #28364d;
+}
+.wv-comparison-heading small {
+  display: block;
+  font-size: 11px;
+  margin-top: 3px;
+  line-height: 1.5;
+  color: #66758a;
+}
+.wv-comparison-heading[aria-expanded="true"] > svg:last-child {
+  transform: rotate(180deg);
+}
+.wv-comparison-canvas {
+  height: 300px;
+  border-top: 1px solid #e8ebf0;
+  border-bottom: 1px solid #e8ebf0;
+  position: relative;
+  z-index: 0;
+}
+.wv-comparison-canvas .wv-map-loading {
+  height: 100%;
+  text-align: center;
+  padding: 25px;
+}
+.wv-comparison-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 7px;
+  padding: 12px;
+}
+.wv-comparison-options > button {
+  display: flex;
+  gap: 8px;
+  align-items: start;
+  text-align: left;
+  border: 1px solid #e1e5ec;
+  border-radius: 9px;
+  padding: 10px;
+  min-width: 0;
+}
+.wv-comparison-options > button[aria-pressed="true"] {
+  background: #f4f1fc;
+  border-color: #ac98e4;
+}
+.wv-comparison-options b {
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+  font-size: 11px;
+  color: white;
+  border-radius: 6px;
+}
+.wv-comparison-options strong {
+  display: block;
+  color: #40516a;
+  font-size: 11px;
+  line-height: 1.5;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.wv-comparison-options small {
+  display: block;
+  font-size: 10px;
+  line-height: 1.6;
+  color: #718096;
+  margin-top: 3px;
+}
+.wv-comparison-note {
+  margin: 0;
+  padding: 0 14px 14px;
+  color: #738198;
+  font-size: 10px;
+  line-height: 1.7;
+}
+@media (max-width: 800px) {
+  .wv-filter-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 480px) {
+  .wv-filter-grid,
+  .wv-filter-coverage .wv-filter-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .wv-filter-panel header {
+    gap: 8px;
+  }
+  .wv-filter-panel header button {
+    font-size: 10px;
+    padding: 9px 8px;
+  }
+  .wv-filter-chips button {
+    min-height: 38px;
+  }
+  .wv-comparison-canvas {
+    height: 240px;
+  }
+  .wv-comparison-heading {
+    padding: 13px;
+    gap: 9px;
+  }
+  .wv-comparison-options {
+    grid-template-columns: minmax(0, 1fr);
+    max-height: 210px;
+    overflow-y: auto;
+  }
+}
+.wv-filter-count {
+  background: #7052e8;
+  color: white;
+  border-radius: 20px;
+  min-width: 18px;
+  padding: 2px 5px;
+  font-size: 10px;
+}
+.wv-empty-filters {
+  border: 1px solid #e1e5ed;
+  border-radius: 14px;
+  padding: 26px;
+  margin-bottom: 20px;
+  background: white;
+}
+.wv-empty-filters h3 {
+  color: #334155;
+  font-size: 16px;
+  font-weight: 650;
+}
+.wv-empty-filters p {
+  font-size: 12px;
+  line-height: 1.7;
+  color: #6b788d;
+  max-width: 620px;
+  margin: 8px 0 16px;
+}
+.wv-empty-filters button {
+  font-size: 12px;
+  padding: 9px 12px;
+  margin-right: 8px;
+  border-radius: 8px;
+  color: #6546c1;
+  border: 1px solid #ded5f5;
+}

@@ -103,6 +103,10 @@ export function toSearchParams(
 
   return {
     ...base,
+    maxConnections:
+      filters.transport === "bus" || filters.transport === "mixed"
+        ? (Math.min(base.maxConnections, 2) as 1 | 2)
+        : base.maxConnections,
     modes: effectiveModes,
     sort: filters.sort,
     connections: filters.connections,
